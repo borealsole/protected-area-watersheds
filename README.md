@@ -7,6 +7,8 @@ England**, derived from the Ordnance Survey **Terrain 50** digital terrain model
 Each watershed is the land that drains, by overland flow, into **any part of the protected
 area polygon**, not only into one outlet point. It is unioned with the site polygon itself.
 
+**[Explore the watersheds on the interactive map →](https://borealsole.github.io/protected-area-watersheds/)**
+
 ![Overview of the four output layers](docs/overview.png)
 
 ## Outputs
@@ -105,6 +107,8 @@ memory-mapped, so all workers share one copy, and per-worker search buffers only
 memory in proportion to the largest watershed.
 
 ## Web map
+
+Live at **<https://borealsole.github.io/protected-area-watersheds/>**.
 
 [`web/`](web/) is a static web app (MapLibre GL JS with PMTiles vector tiles, no server
 code) for exploring the outputs:
