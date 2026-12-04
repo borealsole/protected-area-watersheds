@@ -104,6 +104,32 @@ all 4,549 sites about 3 minutes. The kernels are compiled with numba. The flow g
 memory-mapped, so all workers share one copy, and per-worker search buffers only commit
 memory in proportion to the largest watershed.
 
+## Web map
+
+[`web/`](web/) is a static web app (MapLibre GL JS with PMTiles vector tiles, no server
+code) for exploring the outputs:
+
+* switch between SPA, SAC, Ramsar and SSSI layers, and outline every watershed of a layer;
+* search sites by name or code; selecting one highlights its watershed and shows its
+  statistics. Selections are shareable links such as `#sac/UK0030258`;
+* **click anywhere to list every protected site that location drains into**, across all
+  four designations;
+* download the GeoParquet layers; light and dark themes; works on phones.
+
+`.github/workflows/pages.yml` builds and deploys it to GitHub Pages on every push to
+`main` that touches `outputs/`, `web/` or `src/`. It tiles the outputs with tippecanoe,
+using the site boundaries from the same Natural England datasets, and copies in the
+GeoParquet files. Built data is never committed. To build locally:
+
+```bash
+sudo apt-get install tippecanoe        # >= 2.17
+web/build_site.sh _site work           # then serve _site with any server that supports HTTP range requests
+```
+
+The basemap comes from [OpenFreeMap](https://openfreemap.org/) (© OpenMapTiles, data ©
+OpenStreetMap contributors). MapLibre GL JS and PMTiles are vendored in `web/vendor/`
+(BSD-3-Clause).
+
 ## Usage
 
 ```bash

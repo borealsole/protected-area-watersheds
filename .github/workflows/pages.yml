@@ -1,0 +1,60 @@
+name: Deploy web map to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "outputs/**"
+      - "web/**"
+      - "src/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install tippecanoe
+        run: sudo apt-get update && sudo apt-get install -y tippecanoe
+
+      - name: Install package
+        run: pip install -e .
+
+      # Site boundaries are re-downloaded from environment.data.gov.uk only when the outputs change.
+      - uses: actions/cache@v4
+        with:
+          path: work/raw/sites
+          key: sites-${{ hashFiles('outputs/*.parquet') }}
+
+      - name: Build site
+        run: web/build_site.sh _site work
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

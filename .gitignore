@@ -228,3 +228,7 @@ work/
 *.geojson
 *.gpkg
 *.zip
+
+# Generated web map data (built by CI from outputs/)
+web/data/
+_site/

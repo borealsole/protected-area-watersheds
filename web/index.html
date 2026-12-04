@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Protected area watersheds – England</title>
+  <meta name="description" content="Interactive map of modelled watersheds for every SPA, SAC, Ramsar site and SSSI in England.">
+  <link rel="stylesheet" href="vendor/maplibre-gl.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="panel" aria-label="Controls and details">
+      <header class="panel-head">
+        <h1>Protected area watersheds</h1>
+        <p class="sub">Land draining into every protected site in England, modelled from OS Terrain&nbsp;50.</p>
+      </header>
+
+      <section class="block">
+        <div class="tabs" role="group" aria-label="Designation shown on the map" id="tabs"></div>
+        <label class="toggle">
+          <input type="checkbox" id="show-all">
+          <span>Outline all <span id="show-all-label">watersheds</span></span>
+        </label>
+      </section>
+
+      <section class="block search">
+        <label for="search" class="label">Find a site</label>
+        <input id="search" type="search" autocomplete="off" spellcheck="false"
+               placeholder="Name or code, e.g. River Wye"
+               role="combobox" aria-expanded="false" aria-controls="search-list" aria-autocomplete="list">
+        <ul id="search-list" role="listbox" hidden></ul>
+      </section>
+
+      <section class="block" id="selected" hidden aria-live="polite"></section>
+
+      <section class="block" id="drains" hidden aria-live="polite"></section>
+
+      <section class="block hint" id="hint">
+        <p><strong>Click a site</strong> to see its watershed, or <strong>click anywhere</strong>
+        to list every protected site that location drains into.</p>
+      </section>
+
+      <footer class="panel-foot">
+        <details>
+          <summary>About, downloads and licence</summary>
+          <p>Each watershed is the land that drains by overland flow (D8 on the 50&nbsp;m OS Terrain&nbsp;50
+          DTM, with OS Open Rivers burned in) into <em>any part</em> of the site polygon, joined with the
+          site itself. It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
+          Sites marked <span class="flag">via sea</span> include land whose water reaches them only across
+          tidal or near-shore sea.</p>
+          <p class="downloads">GeoParquet (EPSG:27700):
+            <a href="downloads/spa_watersheds.parquet" download>SPA</a> ·
+            <a href="downloads/sac_watersheds.parquet" download>SAC</a> ·
+            <a href="downloads/ramsar_watersheds.parquet" download>Ramsar</a> ·
+            <a href="downloads/sssi_watersheds.parquet" download>SSSI</a> ·
+            <a href="downloads/LICENCE.md">licence</a>
+          </p>
+          <p class="legal">Data: Open Government Licence v3.0.
+            © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
+            Contains OS data © Crown copyright and database right 2026.
+            The watersheds are a modelled product, not an official boundary; no endorsement by Natural England
+            or Ordnance Survey is implied. Basemap © OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors.</p>
+        </details>
+      </footer>
+    </aside>
+    <main class="map-wrap">
+      <div id="map" aria-label="Map of protected sites and their watersheds"></div>
+      <div id="tooltip" role="tooltip" hidden></div>
+      <div id="status" class="status" hidden></div>
+    </main>
+  </div>
+  <script src="vendor/maplibre-gl.js"></script>
+  <script src="vendor/pmtiles.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
