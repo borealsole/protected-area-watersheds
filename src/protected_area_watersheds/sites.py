@@ -33,7 +33,8 @@ def load_sites(path: Path, ds: SiteDataset) -> gpd.GeoDataFrame:
     """Read a downloaded site layer and dissolve it to one row per site.
 
     Invalid geometries are repaired with ``make_valid`` and the parts of
-    each site are unioned.  Returns columns ``site_code``, ``site_name`` and
+    each site are unioned.  Returns columns ``site_code``, ``site_name``,
+    ``ne_url`` (the site's Natural England Designated Sites View page) and
     ``geometry`` (EPSG:27700), sorted by ``site_code``.
     """
     gdf = gpd.read_file(path)
@@ -41,10 +42,13 @@ def load_sites(path: Path, ds: SiteDataset) -> gpd.GeoDataFrame:
     geoms = shapely.make_valid(gdf.geometry.values)
     gdf = gdf.set_geometry(list(map(_polygonal, geoms)), crs=27700)
     gdf = gdf[~gdf.geometry.isna()]
+    gdf["ne_url"] = (
+        [ds.ne_url(str(v).strip()) for v in gdf[ds.link_field]] if ds.link_field else None
+    )
     gdf = gdf.rename(columns={ds.code_field: "site_code", ds.name_field: "site_name"})
     gdf["site_code"] = gdf["site_code"].astype(str).str.strip()
     gdf["site_name"] = gdf["site_name"].astype(str).str.strip()
-    out = gdf[["site_code", "site_name", "geometry"]].dissolve(
+    out = gdf[["site_code", "site_name", "ne_url", "geometry"]].dissolve(
         by="site_code", aggfunc="first", as_index=False
     )
     out["geometry"] = shapely.make_valid(out.geometry.values)

@@ -15,6 +15,7 @@ log = logging.getLogger(__name__)
 
 DSP = "https://environment.data.gov.uk/geoservices/datasets"
 BNG = "http://www.opengis.net/def/crs/EPSG/0/27700"
+NE_SITE_URL = "https://designatedsites.naturalengland.org.uk/SiteDetail.aspx?SiteCode="
 
 NE_ATTRIBUTION = (
     "© Natural England copyright. Contains Ordnance Survey data "
@@ -35,6 +36,15 @@ class SiteDataset:
     code_field: str
     name_field: str
     plural: str = ""
+    # Field and prefix that Natural England's Designated Sites View pages use as
+    # their SiteCode.  For SSSIs this is the "hyperlink" field, *not* ref_code
+    # (checked against the live pages: ref_code points to the wrong site or none).
+    link_field: str = ""
+    link_prefix: str = ""
+
+    def ne_url(self, link_code: str) -> str:
+        """Natural England Designated Sites View page for a site."""
+        return f"{NE_SITE_URL}{self.link_prefix}{link_code}"
 
     @property
     def items_url(self) -> str:
@@ -56,6 +66,7 @@ SITE_DATASETS: dict[str, SiteDataset] = {
             "spa_code",
             "spa_name",
             "Special Protection Areas",
+            "spa_code",
         ),
         SiteDataset(
             "sac",
@@ -65,6 +76,7 @@ SITE_DATASETS: dict[str, SiteDataset] = {
             "sac_code",
             "sac_name",
             "Special Areas of Conservation",
+            "sac_code",
         ),
         SiteDataset(
             "ramsar",
@@ -74,6 +86,7 @@ SITE_DATASETS: dict[str, SiteDataset] = {
             "code",
             "name",
             "Ramsar sites",
+            "code",
         ),
         SiteDataset(
             "sssi",
@@ -83,6 +96,8 @@ SITE_DATASETS: dict[str, SiteDataset] = {
             "ref_code",
             "name",
             "Sites of Special Scientific Interest",
+            "hyperlink",
+            "S",
         ),
     ]
 }

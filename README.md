@@ -13,21 +13,24 @@ area polygon**, not only into one outlet point. It is unioned with the site poly
 
 ## Outputs
 
-Four GeoParquet (v1.1, zstd) layers in [`outputs/`](outputs/), in British National Grid
-(EPSG:27700), with one row per site:
+Four layers in [`outputs/`](outputs/), in British National Grid (EPSG:27700), with one row
+per site. Each is provided as **GeoParquet** (v1.1, zstd; smaller and faster) and as
+**GeoPackage** (identical content, for software that cannot read GeoParquet, e.g. ArcGIS or
+QGIS before 3.30). Both formats can also be downloaded from the [web map](#web-map).
 
-| File | Sites |
-|---|---|
-| `outputs/spa_watersheds.parquet` | 88 Special Protection Areas |
-| `outputs/sac_watersheds.parquet` | 260 Special Areas of Conservation |
-| `outputs/ramsar_watersheds.parquet` | 73 Ramsar sites |
-| `outputs/sssi_watersheds.parquet` | 4,128 Sites of Special Scientific Interest |
+| GeoParquet | GeoPackage | Sites |
+|---|---|---|
+| `outputs/spa_watersheds.parquet` | `outputs/spa_watersheds.gpkg` | 88 Special Protection Areas |
+| `outputs/sac_watersheds.parquet` | `outputs/sac_watersheds.gpkg` | 260 Special Areas of Conservation |
+| `outputs/ramsar_watersheds.parquet` | `outputs/ramsar_watersheds.gpkg` | 73 Ramsar sites |
+| `outputs/sssi_watersheds.parquet` | `outputs/sssi_watersheds.gpkg` | 4,128 Sites of Special Scientific Interest |
 
 | Column | Meaning |
 |---|---|
 | `designation` | designation type |
 | `site_code` | Natural England site code (`spa_code`, `sac_code`, `code` or `ref_code` in the source) |
 | `site_name` | site name |
+| `ne_url` | the site's page on Natural England's [Designated Sites View](https://designatedsites.naturalengland.org.uk/) |
 | `site_area_ha` | area of the (dissolved) site polygon |
 | `site_cells` | number of 50 m DEM cells representing the site |
 | `clipped_cells` | site cells dropped because they only clip a passing river (see method, step 4) |
@@ -36,8 +39,13 @@ Four GeoParquet (v1.1, zstd) layers in [`outputs/`](outputs/), in British Nation
 | `watershed_area_km2` | area of the output geometry |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
+For SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
+SSSIs it is not: the page is `S` followed by the source's `hyperlink` field, which differs
+from `ref_code` (for example, Abberton Reservoir SSSI is `ref_code` 1001673 but page
+`S1001904`). `ne_url` already applies this.
+
 The licence, attribution, source URLs with retrieval time, and processing parameters are
-also stored in each file's Parquet key-value metadata.
+also stored in each file's metadata (Parquet key-value metadata; GeoPackage layer metadata).
 
 ```python
 import geopandas as gpd
@@ -118,12 +126,13 @@ code) for exploring the outputs:
   statistics. Selections are shareable links such as `#sac/UK0030258`;
 * **click anywhere to list every protected site that location drains into**, across all
   four designations;
-* download the GeoParquet layers; light and dark themes; works on phones.
+* open each site's Natural England record;
+* download every layer as GeoParquet or GeoPackage; light and dark themes; works on phones.
 
 `.github/workflows/pages.yml` builds and deploys it to GitHub Pages on every push to
 `main` that touches `outputs/`, `web/` or `src/`. It tiles the outputs with tippecanoe,
 using the site boundaries from the same Natural England datasets, and copies in the
-GeoParquet files. Built data is never committed. To build locally:
+GeoParquet and GeoPackage files. Built data is never committed. To build locally:
 
 ```bash
 sudo apt-get install tippecanoe

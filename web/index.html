@@ -42,20 +42,26 @@
       </section>
 
       <footer class="panel-foot">
+        <details class="downloads">
+          <summary>Download the data</summary>
+          <p>One file per designation, British National Grid (EPSG:27700). Choose
+          <strong>GeoParquet</strong> (smaller; QGIS&nbsp;3.30+, GDAL, Python, R) or
+          <strong>GeoPackage</strong> (opens in any GIS, including ArcGIS and older QGIS).</p>
+          <table class="dl-table">
+            <thead><tr><th scope="col">Layer</th><th scope="col">GeoParquet</th><th scope="col">GeoPackage</th></tr></thead>
+            <tbody id="dl-rows"></tbody>
+          </table>
+          <p>Columns are described in the <a href="https://github.com/borealsole/protected-area-watersheds#outputs">README</a>.
+          Use is under the Open Government Licence with the attribution below; see the
+          <a href="downloads/LICENCE.md">licence notes</a>.</p>
+        </details>
         <details>
-          <summary>About, downloads and licence</summary>
+          <summary>About and licence</summary>
           <p>Each watershed is the land that drains by overland flow (D8 on the 50&nbsp;m OS Terrain&nbsp;50
           DTM, with OS Open Rivers burned in) into <em>any part</em> of the site polygon, joined with the
           site itself. It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
           Sites marked <span class="flag">via sea</span> include land whose water reaches them only across
           tidal or near-shore sea.</p>
-          <p class="downloads">GeoParquet (EPSG:27700):
-            <a href="downloads/spa_watersheds.parquet" download>SPA</a> ·
-            <a href="downloads/sac_watersheds.parquet" download>SAC</a> ·
-            <a href="downloads/ramsar_watersheds.parquet" download>Ramsar</a> ·
-            <a href="downloads/sssi_watersheds.parquet" download>SSSI</a> ·
-            <a href="downloads/LICENCE.md">licence</a>
-          </p>
           <p class="legal">Data: Open Government Licence v3.0.
             © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
             Contains OS data © Crown copyright and database right 2026.

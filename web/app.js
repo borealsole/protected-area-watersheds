@@ -37,6 +37,7 @@
       d.rows = d.sites.map((r) => ({
         d: d.key, code: r[f.code], name: r[f.name], siteHa: r[f.site_ha], wsKm2: r[f.ws_km2],
         viaSea: r[f.via_sea], clipped: r[f.clipped], wsBbox: r[f.ws_bbox], siteBbox: r[f.site_bbox],
+        neUrl: idx.ne_url + encodeURIComponent(r[f.ne_code]),
       }));
       d.byCode = new Map(d.rows.map((r) => [r.code, r]));
       for (const r of d.rows) r.search = `${r.name} ${r.code}`.toLowerCase();
@@ -68,6 +69,33 @@
       tabs.append(b);
     }
     $("show-all-label").textContent = `${state.byKey[state.active].short} watersheds`;
+  }
+
+  /* ---------- panel: downloads ---------- */
+  const fmtBytes = (b) => `${nf(b / 1e6, b < 1e7 ? 1 : 0)} MB`;
+  function renderDownloads() {
+    const tbody = $("dl-rows");
+    tbody.replaceChildren();
+    for (const d of state.designations) {
+      const tr = el("tr");
+      const th = el("th", null);
+      th.scope = "row";
+      const badge = el("span", "badge", d.short);
+      badge.style.setProperty("--c", `var(--${d.key})`);
+      badge.title = d.label;
+      th.append(badge);
+      tr.append(th);
+      for (const f of d.downloads || []) {
+        const td = el("td");
+        const a = el("a", "btn dl", f.format);
+        a.href = f.href;
+        a.setAttribute("download", "");
+        a.title = `${d.label} watersheds, ${f.format}, ${fmtBytes(f.bytes)}`;
+        td.append(a, el("span", "size", fmtBytes(f.bytes)));
+        tr.append(td);
+      }
+      tbody.append(tr);
+    }
   }
 
   function setActive(key) {
@@ -199,11 +227,8 @@
   }
 
   function siteLink(row) {
-    if (row.d === "sssi")
-      return { href: `https://designatedsites.naturalengland.org.uk/SiteDetail.aspx?SiteCode=S${row.code}`, text: "Natural England record" };
-    if (row.d === "sac")
-      return { href: `https://sac.jncc.gov.uk/site/${row.code}`, text: "JNCC site page" };
-    return null;
+    // Natural England Designated Sites View page (SSSIs use their DSV code, not ref_code)
+    return { href: row.neUrl, text: "Natural England record" };
   }
 
   function renderSelected() {
@@ -383,6 +408,7 @@
     showStatus("Loading…");
     const [style] = await Promise.all([baseStyle(), loadIndex()]);
     renderTabs();
+    renderDownloads();
     setupSearch();
     map = new maplibregl.Map({
       container: "map", style, bounds: ENGLAND, fitBoundsOptions: { padding: 20 },

@@ -137,6 +137,13 @@ h1 { font-size: 18px; line-height: 1.25; margin: 0 0 4px; font-weight: 650; }
 .panel-foot summary { cursor: pointer; font-weight: 600; }
 .panel-foot p { color: var(--ink-2); }
 .legal { font-size: 12px; }
+.panel-foot details + details { margin-top: 8px; }
+.dl-table { width: 100%; border-collapse: collapse; margin: 4px 0 8px; font-size: 13px; }
+.dl-table th, .dl-table td { text-align: left; padding: 4px 0; }
+.dl-table thead th { color: var(--ink-2); font-weight: 500; font-size: 12px; }
+.dl-table tbody tr + tr > * { border-top: 1px solid var(--hairline); }
+.dl-table .btn.dl { display: inline-block; padding: 3px 8px; font-size: 12px; }
+.dl-table .size { display: block; color: var(--ink-2); font-size: 11px; font-variant-numeric: tabular-nums; margin-top: 2px; }
 
 #tooltip {
   position: absolute; pointer-events: none; z-index: 4; max-width: 280px;

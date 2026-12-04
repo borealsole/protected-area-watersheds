@@ -12,6 +12,7 @@ from pathlib import Path
 import geopandas as gpd
 import numpy as np
 import pyarrow.parquet as pq
+import pyogrio
 import shapely
 
 from . import __version__
@@ -112,6 +113,16 @@ def _write_geoparquet(gdf: gpd.GeoDataFrame, path: Path, meta: dict) -> None:
     pq.write_table(table.replace_schema_metadata(md), path, compression="zstd")
 
 
+def _write_geopackage(gdf: gpd.GeoDataFrame, path: Path, layer: str, meta: dict) -> None:
+    """Write a GeoPackage copy; ``meta`` goes into the layer's GDAL metadata."""
+    path.unlink(missing_ok=True)
+    pyogrio.write_dataframe(
+        gdf, path, layer=layer, driver="GPKG", promote_to_multi=True,
+        layer_metadata=meta,
+        layer_options={"IDENTIFIER": meta["title"], "DESCRIPTION": meta["attribution"]},
+    )
+
+
 def run(cfg: Config) -> dict[str, Path]:
     cfg.workdir.mkdir(parents=True, exist_ok=True)
     cfg.outdir.mkdir(parents=True, exist_ok=True)
@@ -145,12 +156,14 @@ def run(cfg: Config) -> dict[str, Path]:
     for k, rows in results.items():
         ds = SITE_DATASETS[k]
         site_geom = dict(zip(sites[k].site_code, sites[k].geometry))
+        site_url = dict(zip(sites[k].site_code, sites[k].ne_url))
         geoms = shapely.from_wkb([r["wkb"] for r in rows])
         gdf = gpd.GeoDataFrame(
             {
                 "designation": ds.designation,
                 "site_code": [r["site_code"] for r in rows],
                 "site_name": [r["site_name"] for r in rows],
+                "ne_url": [site_url[r["site_code"]] for r in rows],
                 "site_area_ha": [round(site_geom[r["site_code"]].area / 1e4, 2) for r in rows],
                 "site_cells": [r["site_cells"] for r in rows],
                 "clipped_cells": [r["clipped_cells"] for r in rows],
@@ -185,8 +198,11 @@ def run(cfg: Config) -> dict[str, Path]:
         }
         path = cfg.outdir / f"{k}_watersheds.parquet"
         _write_geoparquet(gdf, path, meta)
+        gpkg = path.with_suffix(".gpkg")
+        _write_geopackage(gdf, gpkg, f"{k}_watersheds", meta)
         outputs[k] = path
-        log.info("Wrote %s (%d watersheds, %.1f MB)", path, len(gdf), path.stat().st_size / 1e6)
+        log.info("Wrote %s (%d watersheds, %.1f MB) and %s (%.1f MB)", path, len(gdf),
+                 path.stat().st_size / 1e6, gpkg.name, gpkg.stat().st_size / 1e6)
     log.info("Finished in %.0f s", time.perf_counter() - t0)
     return outputs
 

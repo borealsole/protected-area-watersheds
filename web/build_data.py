@@ -31,7 +31,7 @@ import numpy as np
 import pyarrow.parquet as pq
 
 from protected_area_watersheds.sites import load_sites
-from protected_area_watersheds.sources import SITE_DATASETS, download_sites
+from protected_area_watersheds.sources import NE_SITE_URL, SITE_DATASETS, download_sites
 
 log = logging.getLogger("build_data")
 
@@ -69,7 +69,7 @@ def _tiles(ws_path: Path, site_path: Path, out: Path, name: str) -> int:
 
 def build(outputs: Path, workdir: Path, dest: Path) -> None:
     dest.mkdir(parents=True, exist_ok=True)
-    index: dict = {"designations": [], "attribution": None, "built": None}
+    index: dict = {"designations": [], "attribution": None, "ne_url": NE_SITE_URL}
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         for key in ORDER:
@@ -104,13 +104,19 @@ def build(outputs: Path, workdir: Path, dest: Path) -> None:
                     r.site_code, r.site_name, round(float(r.site_area_ha), 2),
                     round(float(r.watershed_area_km2), 3), bool(r.via_sea),
                     int(r.clipped_cells), b, site_bounds.get(r.site_code),
+                    # Designated Sites View code; differs from site_code for SSSIs
+                    r.ne_url.removeprefix(NE_SITE_URL),
                 ])
             index["designations"].append({
                 "key": key, "short": SHORT[key], "label": ds.plural, "singular": ds.designation,
                 "source": meta.get("source_sites"), "tiles": f"tiles/{key}/{{z}}/{{x}}/{{y}}.mvt",
                 "minzoom": MINZOOM, "maxzoom": MAXZOOM,
                 "fields": ["code", "name", "site_ha", "ws_km2", "via_sea", "clipped",
-                           "ws_bbox", "site_bbox"],
+                           "ws_bbox", "site_bbox", "ne_code"],
+                "downloads": [
+                    {"format": fmt, "href": f"downloads/{f.name}", "bytes": f.stat().st_size}
+                    for fmt, f in (("GeoParquet", pq_path), ("GeoPackage", pq_path.with_suffix(".gpkg")))
+                ],
                 "sites": rows,
             })
             index["processing"] = json.loads(meta.get("processing", "{}"))

@@ -167,3 +167,15 @@ def test_offshore_mask_keeps_harbour_traversable():
     off = h.offshore_mask(sea.ravel(), valid.ravel(), n, n, 20).reshape(n, n)
     assert not off[:, :48].any()  # within 20 cells of land
     assert off[:, 51:].all()
+
+
+def test_ne_site_urls():
+    from protected_area_watersheds.sources import NE_SITE_URL, SITE_DATASETS
+
+    # SSSI pages use "S" + the hyperlink field, not ref_code
+    assert SITE_DATASETS["sssi"].link_field == "hyperlink"
+    assert SITE_DATASETS["sssi"].ne_url("1001904") == NE_SITE_URL + "S1001904"
+    for k in ("spa", "sac", "ramsar"):
+        ds = SITE_DATASETS[k]
+        assert ds.link_field == ds.code_field
+        assert ds.ne_url("UK0012549") == NE_SITE_URL + "UK0012549"
