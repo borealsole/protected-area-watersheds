@@ -110,7 +110,7 @@ memory in proportion to the largest watershed.
 
 Live at **<https://borealsole.github.io/protected-area-watersheds/>**.
 
-[`web/`](web/) is a static web app (MapLibre GL JS with PMTiles vector tiles, no server
+[`web/`](web/) is a static web app (MapLibre GL JS with static `z/x/y` vector tiles, no server
 code) for exploring the outputs:
 
 * switch between SPA, SAC, Ramsar and SSSI layers, and outline every watershed of a layer;
@@ -126,12 +126,12 @@ using the site boundaries from the same Natural England datasets, and copies in 
 GeoParquet files. Built data is never committed. To build locally:
 
 ```bash
-sudo apt-get install tippecanoe        # >= 2.17
-web/build_site.sh _site work           # then serve _site with any server that supports HTTP range requests
+sudo apt-get install tippecanoe
+web/build_site.sh _site work           # then serve _site with any static file server
 ```
 
 The basemap comes from [OpenFreeMap](https://openfreemap.org/) (© OpenMapTiles, data ©
-OpenStreetMap contributors). MapLibre GL JS and PMTiles are vendored in `web/vendor/`
+OpenStreetMap contributors). MapLibre GL JS is vendored in `web/vendor/`
 (BSD-3-Clause).
 
 ## Usage
