@@ -1,5 +1,5 @@
 /* Protected area watersheds – interactive map.
- * Data: data/index.json (attributes, bounding boxes) and data/<designation>.pmtiles
+ * Data: data/index.json (attributes, bounding boxes) and data/tiles/<designation>/{z}/{x}/{y}.mvt
  * (vector layers "ws" = watersheds and "site" = site boundaries, property "c" = site code).
  * All data-derived text is inserted with textContent, never as HTML. */
 (() => {
@@ -40,6 +40,9 @@
       }));
       d.byCode = new Map(d.rows.map((r) => [r.code, r]));
       for (const r of d.rows) r.search = `${r.name} ${r.code}`.toLowerCase();
+      // data extent: no tile requests outside it
+      d.extent = d.rows.reduce((e, r) => [Math.min(e[0], r.wsBbox[0]), Math.min(e[1], r.wsBbox[1]),
+        Math.max(e[2], r.wsBbox[2]), Math.max(e[3], r.wsBbox[3])], [180, 90, -180, -90]);
       state.byKey[d.key] = d;
     }
     state.designations = idx.designations;
@@ -75,9 +78,6 @@
   }
 
   /* ---------- map ---------- */
-  const protocol = new pmtiles.Protocol();
-  maplibregl.addProtocol("pmtiles", protocol.tile);
-
   const FALLBACK_STYLE = () => ({
     version: 8, sources: {},
     layers: [{ id: "bg", type: "background", paint: { "background-color": dark.matches ? "#191919" : "#f2f2ee" } }],
@@ -114,7 +114,9 @@
       if (!map.getSource(k)) {
         map.addSource(k, {
           type: "vector",
-          url: `pmtiles://${new URL(`data/${d.tiles}`, location.href).href}`,
+          tiles: [new URL(`data/${d.tiles}`, location.href).href.replace(/%7B/g, "{").replace(/%7D/g, "}")],
+          minzoom: d.minzoom, maxzoom: d.maxzoom,
+          bounds: d.extent,
         });
       }
       // invisible hit layers: every designation is queryable for "what drains here"
