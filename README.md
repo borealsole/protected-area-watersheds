@@ -1,1 +1,149 @@
 # protected-area-watersheds
+
+Watersheds (upslope contributing areas) for **every Special Protection Area (SPA), Special
+Area of Conservation (SAC), Ramsar site and Site of Special Scientific Interest (SSSI) in
+England**, derived from the Ordnance Survey **Terrain 50** digital terrain model.
+
+Each watershed is the land that drains, by overland flow, into **any part of the protected
+area polygon**, not only into one outlet point. It is unioned with the site polygon itself.
+
+![Overview of the four output layers](docs/overview.png)
+
+## Outputs
+
+Four GeoParquet (v1.1, zstd) layers in [`outputs/`](outputs/), in British National Grid
+(EPSG:27700), with one row per site:
+
+| File | Sites |
+|---|---|
+| `outputs/spa_watersheds.parquet` | 88 Special Protection Areas |
+| `outputs/sac_watersheds.parquet` | 260 Special Areas of Conservation |
+| `outputs/ramsar_watersheds.parquet` | 73 Ramsar sites |
+| `outputs/sssi_watersheds.parquet` | 4,128 Sites of Special Scientific Interest |
+
+| Column | Meaning |
+|---|---|
+| `designation` | designation type |
+| `site_code` | Natural England site code (`spa_code`, `sac_code`, `code` or `ref_code` in the source) |
+| `site_name` | site name |
+| `site_area_ha` | area of the (dissolved) site polygon |
+| `site_cells` | number of 50 m DEM cells representing the site |
+| `clipped_cells` | site cells dropped because they only clip a passing river (see method, step 4) |
+| `watershed_cells` | number of land cells in the watershed (site cells included) |
+| `via_sea` | `True` if some of the watershed reaches the site only across tidal or near-shore sea outside the site (see caveats) |
+| `watershed_area_km2` | area of the output geometry |
+| `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
+
+The licence, attribution, source URLs with retrieval time, and processing parameters are
+also stored in each file's Parquet key-value metadata.
+
+```python
+import geopandas as gpd
+ws = gpd.read_parquet("outputs/sac_watersheds.parquet")
+ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
+```
+
+## Method
+
+1. **Sites.** The four Natural England layers are downloaded from the
+   [Defra Data Services Platform](https://environment.data.gov.uk/) (environment.data.gov.uk)
+   via its OGC API Features endpoint, natively in British National Grid. Invalid geometries
+   are repaired (`make_valid`) and features are dissolved to one multipolygon per site code.
+2. **DEM.** All 2,066 OS Terrain 50 tiles intersecting the processing extent (E 0–700 km,
+   N 0–700 km) are mosaicked into one 14,000 × 14,000 grid of 50 m cells. That extent
+   covers England and every Welsh and Scottish catchment that drains into England, for
+   example the Wye, Severn, Dee and Tweed. Mapped watercourses from **OS Open Rivers**
+   (canals excluded, because they cross natural divides) are burned 10 m into the DEM so
+   that the 50 m flow paths follow the real river channels.
+3. **Flow directions.** A single
+   [Priority-Flood](https://doi.org/10.1016/j.cageo.2013.04.024) pass (Barnes et al. 2014)
+   fills depressions and routes flats. Missing tiles (open sea) and the grid edge act as
+   outlets. D8 steepest descent is then applied wherever a cell has a lower neighbour. The
+   resulting direction grid is verified acyclic by a topological sort.
+4. **Site cells.** A cell belongs to a site if its centre is in the polygon. Parts of the
+   polygon narrower than about one cell (river corridors, ditches, tiny sites) are found
+   with a morphological opening and rasterised with all cells they touch. Touched-only
+   cells that merely clip a large river passing the site are dropped. For example, a
+   tributary SAC ending at its confluence would otherwise pick up the main river. A cell
+   is dropped when the main flow through it stays in the site for at most 3 cells
+   upstream and downstream and drains at least 1 km².
+5. **Watersheds.** A breadth-first search goes up the D8 tree from **all cells of the
+   site at once**, in parallel worker processes. The result is polygonised on exact cell
+   edges and unioned with the site polygon, so sea areas of marine sites beyond the DEM
+   are kept.
+6. **Sea handling.** Terrain 50 represents sea inside coastal tiles as a constant-value
+   flat. Flats at or below 2 m that touch the open-sea edge of the data are classed as
+   open sea. Open sea is never drawn as watershed. Upstream tracing does not cross open
+   sea more than 500 m from land, because flat routing there is arbitrary and would let a
+   coastal site inherit catchments whose water only passes it offshore. Harbours, inlets
+   and river mouths stay connected.
+
+### Validation
+
+Flow accumulation from the same grid, compared with published
+[NRFA](https://nrfa.ceh.ac.uk/) catchment areas (reproduce with
+`python scripts/validate_gauges.py work` after a run):
+
+| Gauging station | Modelled km² | NRFA km² |
+|---|---|---|
+| Thames at Kingston | 9,962 | 9,948 |
+| Severn at Bewdley | 4,324 | 4,325 |
+| Trent at Colwick | 7,492 | 7,486 |
+| Tweed at Norham | 4,411 | 4,390 |
+| Eden at Sheepmount | 2,282 | 2,287 |
+| Ouse at Skelton | 3,307 | 3,315 |
+
+Every output geometry is valid, every site code appears exactly once, and every site
+polygon lies entirely within its watershed.
+
+### Performance
+
+A full run takes about 5 minutes on 4 cores with 16 GB RAM, plus download time. The DEM
+mosaic takes 5 s, conditioning and routing 196 million cells about 60 s, and delineating
+all 4,549 sites about 3 minutes. The kernels are compiled with numba. The flow grid is
+memory-mapped, so all workers share one copy, and per-worker search buffers only commit
+memory in proportion to the largest watershed.
+
+## Usage
+
+```bash
+pip install -e .
+protected-area-watersheds --workdir work --outdir outputs --workers 4
+```
+
+Downloads (about 400 MB) and intermediate grids go to `--workdir`. They are cached between
+runs and must not be committed (they are git-ignored). Options include `--designations`,
+`--bounds`, `--no-burn`, `--burn-depth`, `--nearshore-m` and `--simplify`; see
+`protected-area-watersheds --help`.
+
+The run needs network access to `environment.data.gov.uk`, `api.os.uk` and the OS download
+host it redirects to. Tests: `pip install -e .[test] && pytest`.
+
+## Caveats
+
+* These are **modelled overland-flow catchments** at 50 m resolution. They ignore
+  groundwater (important on chalk and limestone, e.g. chalk-stream SACs), sewers, artificial
+  drainage, pumping and water transfers. Small sites and divides are uncertain to about a
+  cell.
+* In the Fens and other artificially drained land, the DEM cannot represent pumped drainage.
+* **Estuaries and coasts:** where water only reaches a site across tidal water or the
+  near-shore sea outside it (`via_sea = True`), it is a modelling choice whether that land
+  belongs to the watershed. For example, Sefton Coast receives the Mersey and Middle Hope
+  receives the Bristol Avon in this way. Filter on `via_sea`, or rerun with a different
+  `--nearshore-m`, if your application needs a stricter or looser rule.
+* A site bordering a large river includes that river's catchment only if site cells (cell
+  centres, or narrow parts) lie on the modelled channel.
+
+## Licence
+
+* **Code:** MIT, see [`LICENSE`](LICENSE).
+* **Data in `outputs/`:** derived from Natural England and Ordnance Survey data under the
+  [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
+  When using it, you must include this attribution:
+
+  > © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
+  > Contains OS data © Crown copyright and database right 2026.
+
+  See [`outputs/LICENCE.md`](outputs/LICENCE.md) for the full source list. The watersheds are
+  a modelled product: they are not an official boundary, and no endorsement by Natural
+  England or Ordnance Survey is implied.

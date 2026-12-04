@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Downloads and intermediate grids (never commit these)
+work/
+*.npy
+*.geojson
+*.gpkg
+*.zip
