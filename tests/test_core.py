@@ -1,0 +1,169 @@
+import numpy as np
+import shapely
+from shapely.geometry import LineString, box
+
+from protected_area_watersheds import hydrology as h
+from protected_area_watersheds.dem import Grid
+from protected_area_watersheds.sites import site_cells
+from protected_area_watersheds.watersheds import cells_to_polygon
+
+
+def _upstream(dirs, seeds, block=None):
+    nr, nc = dirs.shape
+    visited = np.zeros(dirs.size, np.uint8)
+    queue = np.empty(dirs.size, np.int32)
+    block = np.zeros(dirs.size, np.uint8) if block is None else block.ravel()
+    n = h.upstream_cells(dirs.ravel(), nr, nc, np.asarray(seeds, np.int64), visited, queue, block)
+    assert not visited.any(), "work buffer must be reset"
+    return set(queue[:n].tolist())
+
+
+def _two_valleys(n=21):
+    """Two parallel south-flowing valleys (cols 5 and 15) separated by a ridge at col 10."""
+    cols = np.arange(n)
+    across = np.minimum(np.abs(cols - 5), np.abs(cols - 15)).astype(np.float32)
+    along = np.linspace(20, 0, n, dtype=np.float32)[:, None]  # higher in the north
+    return (along + 2 * across[None, :]).astype(np.float32)
+
+
+def test_depression_is_filled_and_drains():
+    z = np.full((9, 9), 10.0, np.float32)
+    z[4, 4] = 1.0  # a pit
+    z[0, :] = 5.0  # outlet side lower
+    orig = z.copy()
+    dirs = h.condition_and_route(z, 50.0)
+    assert (z >= orig).all()
+    _, unreleased = h.flow_accumulation(dirs.ravel(), *dirs.shape)
+    assert unreleased == 0
+    acc, _ = h.flow_accumulation(dirs.ravel(), *dirs.shape)
+    assert acc.sum() > 0
+    # the pit drains somewhere (not an internal sink)
+    assert dirs[4, 4] < 8
+
+
+def test_flat_with_nodata_outlet_is_acyclic():
+    z = np.zeros((30, 30), np.float32)
+    z[0:3, 0:3] = np.nan  # "open sea" in a corner
+    dirs = h.condition_and_route(z, 50.0)
+    acc, unreleased = h.flow_accumulation(dirs.ravel(), *dirs.shape)
+    assert unreleased == 0
+    assert dirs[0, 0] == h.NODATA
+    assert (dirs[np.isfinite(z)] != h.NODATA).all()
+    # every valid cell eventually reaches an outlet
+    outlets = dirs.ravel() == h.OUTLET
+    assert acc.ravel()[outlets].sum() == np.isfinite(z).sum()
+
+
+def test_whole_polygon_watershed_covers_both_valleys():
+    z = _two_valleys()
+    dirs = h.condition_and_route(z.copy(), 50.0)
+    nr, nc = dirs.shape
+    bottom = nr - 2
+    left, right = bottom * nc + 5, bottom * nc + 15
+    up_left = _upstream(dirs, [left])
+    up_right = _upstream(dirs, [right])
+    both = _upstream(dirs, [left, right])
+    assert up_left and up_right and not (up_left & up_right)
+    assert both == up_left | up_right
+    # the valley-floor cell drains its whole valley (interior cells west of the
+    # ridge, far enough above the outlet row not to drain straight off the grid)
+    west = {r * nc + c for r in range(1, bottom - 4) for c in range(1, 10)}
+    assert west <= up_left
+    assert not (up_left & {r * nc + c for r in range(nr) for c in range(11, nc)})
+
+
+def test_site_cells_centre_rule_and_narrow_parts():
+    grid = Grid(0, 0, 1000, 1000, 50.0)
+    wide = box(100, 100, 400, 400)  # 6 x 6 cells by centre rule
+    assert len(site_cells(wide, grid)[0]) == 36
+    # a 10 m wide "river" polygon contains almost no cell centres, but must still be captured
+    river = LineString([(0, 512), (1000, 512)]).buffer(5, cap_style="flat")
+    cells, touched = site_cells(river, grid)
+    assert touched.all()
+    rows = set((cells // grid.ncols).tolist())
+    assert len(cells) >= 20 and rows <= {9, 10}
+    tiny = box(601, 601, 603, 603)
+    assert len(site_cells(tiny, grid)[0]) == 1
+    assert len(site_cells(box(5000, 5000, 6000, 6000), grid)[0]) == 0
+
+
+def test_cells_to_polygon_area():
+    grid = Grid(0, 0, 500, 500, 50.0)
+    cells = np.array([0, 1, 2, 12, 55, 99], np.int64)
+    poly = cells_to_polygon(cells, grid)
+    assert shapely.is_valid(poly)
+    assert np.isclose(poly.area, len(cells) * 2500.0)
+
+
+def test_tributary_site_does_not_capture_main_river_at_confluence():
+    # Main river flows south down column 10; a tributary channel runs east along
+    # row 10 and joins it.  The tributary site polygon just touches the main river.
+    n = 21
+    r, c = np.mgrid[0:n, 0:n].astype(np.float32)
+    z = (n - r) + 3 * np.abs(c - 10)
+    z[10, :10] = (n - 10) + 0.5 * (10 - np.arange(10))
+    z = z.astype(np.float32)
+    dirs = h.condition_and_route(z.copy(), 50.0)
+    acc, _ = h.flow_accumulation(dirs.ravel(), n, n)
+    grid = Grid(0, 0, n * 50.0, n * 50.0, 50.0)
+    y = grid.ymax - 10.5 * 50
+    trib = box(2 * 50, y - 5, 10 * 50 + 10, y + 5)  # ends 10 m into the main-river cell
+    seeds, touched = site_cells(trib, grid)
+    main_cell = 10 * n + 10
+    assert main_cell in set(seeds.tolist())
+    mark = np.zeros(n * n, np.uint8)
+    keep = h.drop_clipped_seeds(dirs.ravel(), acc, n, n, seeds, touched, mark, 3, 5)
+    assert not mark.any()
+    kept = seeds[keep]
+    assert main_cell not in set(kept.tolist())
+    up = _upstream(dirs, kept)
+    main_upstream = {rr * n + 10 for rr in range(1, 9)}
+    assert not (up & main_upstream)
+    assert {10 * n + cc for cc in range(3, 10)} <= up  # the tributary itself is kept
+
+
+def test_open_sea_mask():
+    z = np.full((30, 30), 5.0, np.float32)
+    z += np.arange(30, dtype=np.float32)[None, :] * 0.1  # sloping land
+    z[:, :12] = -1.8  # sea flat inside a coastal tile
+    z[:, 0] = np.nan  # open sea (no tile)
+    z[10:20, 20:25] = -3.0  # land below sea level, not joined to the sea
+    z[2:5, 13:16] = 1.0  # small coastal flat
+    sea = h.open_sea_mask(z.ravel(), 30, 30, 100).reshape(30, 30)
+    assert sea[:, 1:12].all()
+    assert not sea[:, 12:].any()
+
+
+def test_upstream_does_not_cross_open_sea():
+    # A coast running north-south: land in the west, sea flat in the east.
+    # A river enters the sea at row 5; a "cliff" site lies on the coast at row 15.
+    n = 21
+    r, c = np.mgrid[0:n, 0:n].astype(np.float32)
+    z = (10 - c) * 2 + np.abs(r - 5) * 0.5
+    z[:, 10:] = -1.0
+    z[:, -1] = np.nan
+    z = z.astype(np.float32)
+    dirs = h.condition_and_route(z.copy(), 50.0)
+    sea = h.open_sea_mask(z.ravel(), n, n, 10).reshape(n, n)
+    assert sea[:, 10:20].all() and not sea[:, :10].any()
+    cliff = [15 * n + 9]
+    marine = [rr * n + cc for rr in range(n) for cc in range(10, 12)]  # site in the sea along the coast
+    up_cliff = _upstream(dirs, cliff, sea)
+    up_marine = _upstream(dirs, marine, sea)
+    # the cliff site does not gain land whose water only passes it across the sea
+    assert all(i % n <= 9 for i in up_cliff)
+    assert len(up_cliff) < 15
+    # the marine site gains all the land draining into it directly
+    land = {rr * n + cc for rr in range(1, n - 1) for cc in range(1, 10)}
+    assert land <= up_marine
+
+
+def test_offshore_mask_keeps_harbour_traversable():
+    n = 60
+    sea = np.zeros((n, n), np.uint8)
+    sea[:, 30:] = 1  # open sea east of x=30
+    sea[20:24, 10:30] = 1  # a narrow harbour inlet
+    valid = np.ones((n, n), bool)
+    off = h.offshore_mask(sea.ravel(), valid.ravel(), n, n, 20).reshape(n, n)
+    assert not off[:, :48].any()  # within 20 cells of land
+    assert off[:, 51:].all()
