@@ -227,10 +227,10 @@ The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
   as estuaries; they are handled as coastal waters (step 8).
 * **Marine drainage** (step 8) is deliberately inclusive: it is where land-based inputs
   *can* reach a marine site, not a measure of how much does. Sites in large offshore units
-  get very large watersheds: about 42,000 km² for sites in the Humber/Wash plume unit
-  (e.g. The Wash and Greater Wash), and about 35,000 km² for Irish Sea sites, including
-  Scottish and Welsh land draining to the same unit (beyond England's DEM coverage only
-  land inside the DEM extent is mapped). Use the `coastal_waters` and `marine_areas`
+  get very large watersheds: about 42,000 km² for The Wash (Humber/Wash plume unit),
+  49,000 km² for Greater Wash SPA, 36,000–38,000 km² for Irish Sea sites such as Liverpool
+  Bay SPA and Solway Firth SPA (including Welsh and Scottish land draining to the same
+  unit, as far as the DEM extent reaches), and 64,000 km² for Southern North Sea SAC. Use the `coastal_waters` and `marine_areas`
   columns to identify these sites, or rerun with `--no-marine`.
 * A site bordering a large river includes that river's catchment only if site cells (cell
   centres, or narrow parts) lie on the modelled channel.
