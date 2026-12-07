@@ -49,7 +49,8 @@ def _tiles(ws_path: Path, site_path: Path, out: Path, name: str) -> int:
     out.parent.mkdir(parents=True, exist_ok=True)
     cmd = [
         "tippecanoe", "-e", str(out), "--force", "--quiet", "--no-progress-indicator",
-        "-n", name, "-A", "© Natural England copyright. Contains OS data © Crown copyright and database right 2026.",
+        "-n", name, "-A", ("© Natural England copyright. Contains OS data © Crown copyright and database right 2026. "
+               "Contains Environment Agency and Natural Resources Wales information."),
         f"-Z{MINZOOM}", f"-z{MAXZOOM}",
         "--no-tile-compression",
         "--no-feature-limit", "--no-tile-size-limit",
@@ -106,13 +107,14 @@ def build(outputs: Path, workdir: Path, dest: Path) -> None:
                     int(r.clipped_cells), b, site_bounds.get(r.site_code),
                     # Designated Sites View code; differs from site_code for SSSIs
                     r.ne_url.removeprefix(NE_SITE_URL),
+                    r.estuaries,
                 ])
             index["designations"].append({
                 "key": key, "short": SHORT[key], "label": ds.plural, "singular": ds.designation,
                 "source": meta.get("source_sites"), "tiles": f"tiles/{key}/{{z}}/{{x}}/{{y}}.mvt",
                 "minzoom": MINZOOM, "maxzoom": MAXZOOM,
                 "fields": ["code", "name", "site_ha", "ws_km2", "via_sea", "clipped",
-                           "ws_bbox", "site_bbox", "ne_code"],
+                           "ws_bbox", "site_bbox", "ne_code", "estuaries"],
                 "downloads": [
                     {"format": fmt, "href": f"downloads/{f.name}", "bytes": f.stat().st_size}
                     for fmt, f in (("GeoParquet", pq_path), ("GeoPackage", pq_path.with_suffix(".gpkg")))

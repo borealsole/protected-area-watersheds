@@ -179,3 +179,20 @@ def test_ne_site_urls():
         ds = SITE_DATASETS[k]
         assert ds.link_field == ds.code_field
         assert ds.ne_url("UK0012549") == NE_SITE_URL + "UK0012549"
+
+
+def test_covered_estuaries_ignores_boundary_slivers():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from protected_area_watersheds.estuaries import covered_estuaries
+
+    estuary = gpd.GeoDataFrame({"wb_id": ["E"], "name": ["Estuary"]},
+                               geometry=[box(0, 0, 2000, 500)], crs=27700)
+    sites = gpd.GeoSeries([
+        box(1500, 0, 3000, 500),   # covers 7.5 ha of the estuary: counts
+        box(-500, 495, 3000, 1000),  # 5 m sliver along the shore (1.75 ha): ignored
+        box(2000, 0, 3000, 500),   # only touches the estuary's end: ignored
+        box(100, 100, 150, 150),   # inside but only 0.25 ha: ignored
+    ], crs=27700)
+    assert covered_estuaries(sites, estuary) == [[0], [], [], []]

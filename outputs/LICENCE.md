@@ -9,6 +9,10 @@ If you use or redistribute these files, include this attribution:
 
 > © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
 > Contains OS data © Crown copyright and database right 2026.
+> Contains Environment Agency information © Environment Agency and/or database right 2026.
+> Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights
+> Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
+> Database Right.
 
 ## Sources
 
@@ -20,7 +24,10 @@ If you use or redistribute these files, include this attribution:
 | [Sites of Special Scientific Interest (England)](https://environment.data.gov.uk/dataset/ba8dc201-66ef-4983-9d46-7378af21027e) | Natural England, via the Defra Data Services Platform | OGL v3.0 | site polygons |
 | [OS Terrain 50](https://www.ordnancesurvey.co.uk/products/os-terrain-50) | Ordnance Survey (OS OpenData) | OGL v3.0 | flow directions |
 | [OS Open Rivers](https://www.ordnancesurvey.co.uk/products/os-open-rivers) | Ordnance Survey (OS OpenData) | OGL v3.0 | stream burning |
+| [WFD Transitional and Coastal Water Bodies Cycle 2](https://environment.data.gov.uk/dataset/fdedb957-380d-4051-8a8e-284bb9815029) | Environment Agency, via the Defra Data Services Platform | OGL v3.0 | estuaries (transitional water bodies) |
+| [WFD Transitional Waterbodies Cycle 3](https://datamap.gov.wales/layers/geonode:nrw_wfd_transitional_c3_baseline_classification) | Natural Resources Wales (DataMapWales) | OGL v3.0 | estuaries in Wales and across the border (Dee, Wye, Usk, Severn) |
 
 The watersheds are a modelled product. They do not represent an official
-designation or boundary of Natural England, Ordnance Survey or any other body,
+designation or boundary of Natural England, Ordnance Survey, the Environment
+Agency, Natural Resources Wales or any other body,
 and no endorsement by them is implied. They are provided as is, with no warranty.

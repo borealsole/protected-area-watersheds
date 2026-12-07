@@ -28,6 +28,8 @@ _OFFSHORE: np.ndarray | None = None
 _VISITED: np.ndarray | None = None
 _QUEUE: np.ndarray | None = None
 _SIMPLIFY = 0.0
+_ESTUARIES: list = []  # WKB of estuary polygons, indexed as in the tasks
+_ESTUARY_SEEDS: dict[int, np.ndarray] = {}  # per-worker cache
 
 
 # Clip filter: see hydrology.drop_clipped_seeds.
@@ -35,8 +37,8 @@ CLIP_MAX_RUN = 3  # cells (150 m)
 CLIP_MIN_ACC = 400  # cells (1 km2)
 
 
-def _init_worker(grids: dict, grid: Grid, simplify: float) -> None:
-    global _G, _DIRS, _ACC, _SEA, _OFFSHORE, _VISITED, _QUEUE, _SIMPLIFY
+def _init_worker(grids: dict, grid: Grid, simplify: float, estuaries=()) -> None:
+    global _G, _DIRS, _ACC, _SEA, _OFFSHORE, _VISITED, _QUEUE, _SIMPLIFY, _ESTUARIES
     _G = grid
     # Memory-mapped and read-only: all workers share the page cache.
     _DIRS, _ACC, _SEA, _OFFSHORE = (
@@ -49,6 +51,31 @@ def _init_worker(grids: dict, grid: Grid, simplify: float) -> None:
     _VISITED = np.zeros(n, dtype=np.uint8)
     _QUEUE = np.empty(n, dtype=np.int32)
     _SIMPLIFY = simplify
+    _ESTUARIES = list(estuaries)
+    _ESTUARY_SEEDS.clear()
+
+
+def _polygon_seeds(geom) -> tuple[np.ndarray, int, int]:
+    """Cells of a polygon, less touched-only cells that just clip a passing river.
+
+    Returns ``(seeds, n_clipped, n_cells_before_clipping)``.
+    """
+    seeds, touched_only = site_cells(geom, _G)
+    n = int(seeds.size)
+    clipped = 0
+    if touched_only.any():
+        keep = drop_clipped_seeds(_DIRS, _ACC, _G.nrows, _G.ncols, seeds, touched_only,
+                                  _VISITED, CLIP_MAX_RUN, CLIP_MIN_ACC)
+        if keep.any():
+            clipped = int((~keep).sum())
+            seeds = seeds[keep]
+    return seeds, clipped, n
+
+
+def estuary_seeds(i: int) -> np.ndarray:
+    if i not in _ESTUARY_SEEDS:
+        _ESTUARY_SEEDS[i] = _polygon_seeds(shapely.from_wkb(_ESTUARIES[i]))[0]
+    return _ESTUARY_SEEDS[i]
 
 
 def cells_to_polygon(cells: np.ndarray, grid: Grid):
@@ -69,25 +96,26 @@ def cells_to_polygon(cells: np.ndarray, grid: Grid):
 
 
 def delineate(task):
-    """Worker entry point: ``task = (key, code, name, wkb)``."""
-    key, code, name, wkb = task
+    """Worker entry point: ``task = (key, code, name, wkb[, estuary_indices])``.
+
+    ``estuary_indices`` are the estuaries (see :mod:`.estuaries`) the site
+    covers part of; their cells are traced upstream together with the site's.
+    """
+    key, code, name, wkb = task[:4]
+    est = task[4] if len(task) > 4 else ()
     t0 = time.perf_counter()
     geom = shapely.from_wkb(wkb)
-    seeds, touched_only = site_cells(geom, _G)
-    n_seeds = len(seeds)
-    clipped = 0
-    if touched_only.any():
-        keep = drop_clipped_seeds(_DIRS, _ACC, _G.nrows, _G.ncols, seeds, touched_only,
-                                  _VISITED, CLIP_MAX_RUN, CLIP_MIN_ACC)
-        if keep.any():
-            clipped = int((~keep).sum())
-            seeds = seeds[keep]
+    site_seeds, clipped, n_seeds = _polygon_seeds(geom)
+    seeds = site_seeds
+    if est:
+        seeds = np.unique(np.concatenate([site_seeds] + [estuary_seeds(i) for i in est]))
     count = upstream_cells(_DIRS, _G.nrows, _G.ncols, seeds, _VISITED, _QUEUE, _OFFSHORE)
     # Open sea is not drawn as watershed: the near-shore sea is only a route,
     # and sea inside the site is covered exactly by the site polygon itself.
     cells = _QUEUE[:count].astype(np.int64)
     in_sea = _SEA[cells] == 1
-    # Did any water reach the site across open sea outside the site itself?
+    # Did any water reach the site (or an estuary it covers) across open sea
+    # outside them?
     via_sea = bool(np.setdiff1d(cells[in_sea], seeds, assume_unique=True).size)
     cells = cells[~in_sea]
     if cells.size:
@@ -106,6 +134,7 @@ def delineate(task):
         "site_name": name,
         "site_cells": n_seeds,
         "clipped_cells": clipped,
+        "estuaries": tuple(est),
         "watershed_cells": int(cells.size),
         "via_sea": via_sea,
         "wkb": shapely.to_wkb(ws),
@@ -113,7 +142,8 @@ def delineate(task):
     }
 
 
-def delineate_all(tasks, grids: dict, grid: Grid, workers: int, simplify: float = 0.0):
+def delineate_all(tasks, grids: dict, grid: Grid, workers: int, simplify: float = 0.0,
+                  estuaries=()):
     """Delineate all ``tasks`` in a pool of worker processes.
 
     Yields result dicts as they complete.  Tasks should be ordered largest
@@ -121,5 +151,5 @@ def delineate_all(tasks, grids: dict, grid: Grid, workers: int, simplify: float 
     """
     workers = max(1, min(workers, os.cpu_count() or 1))
     ctx = get_context("fork")
-    with ctx.Pool(workers, _init_worker, ({k: str(v) for k, v in grids.items()}, grid, simplify)) as pool:
+    with ctx.Pool(workers, _init_worker, ({k: str(v) for k, v in grids.items()}, grid, simplify, list(estuaries))) as pool:
         yield from pool.imap_unordered(delineate, tasks, chunksize=1)

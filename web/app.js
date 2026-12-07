@@ -38,6 +38,7 @@
         d: d.key, code: r[f.code], name: r[f.name], siteHa: r[f.site_ha], wsKm2: r[f.ws_km2],
         viaSea: r[f.via_sea], clipped: r[f.clipped], wsBbox: r[f.ws_bbox], siteBbox: r[f.site_bbox],
         neUrl: idx.ne_url + encodeURIComponent(r[f.ne_code]),
+        estuaries: f.estuaries === undefined ? "" : r[f.estuaries],
       }));
       d.byCode = new Map(d.rows.map((r) => [r.code, r]));
       for (const r of d.rows) r.search = `${r.name} ${r.code}`.toLowerCase();
@@ -255,6 +256,13 @@
       li.append(el("span", "flag", "via sea"), " Part of this watershed reaches the site only across tidal or near-shore sea.");
       notes.append(li);
     }
+    if (row.estuaries) {
+      const li = el("li");
+      li.append(el("span", "flag", "estuary"),
+        ` Covers part of ${row.estuaries.includes(";") ? "these estuaries" : "an estuary"}, so it includes every catchment draining into ${row.estuaries.includes(";") ? "them" : "it"}: `,
+        el("strong", null, row.estuaries.split("; ").join(", ")), ".");
+      notes.append(li);
+    }
     box.append(notes);
 
     const actions = el("div", "actions");
@@ -419,7 +427,8 @@
     map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
-      customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026",
+      customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026. " +
+        "Estuaries: © Environment Agency and Natural Resources Wales",
     }));
     map.on("style.load", addOverlays);
     map.on("load", () => {

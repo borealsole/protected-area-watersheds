@@ -22,6 +22,12 @@ NE_ATTRIBUTION = (
     "© Crown copyright and database right {year}."
 )
 OS_ATTRIBUTION = "Contains OS data © Crown copyright and database right {year}."
+EA_ATTRIBUTION = "Contains Environment Agency information © Environment Agency and/or database right {year}."
+NRW_ATTRIBUTION = (
+    "Contains Natural Resources Wales information © Natural Resources Wales and Database Right. "
+    "All rights Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number "
+    "AC0000849444. Crown Copyright and Database Right."
+)
 OGL = "Open Government Licence v3.0 (https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/)"
 
 
@@ -203,6 +209,30 @@ def download_sites(ds: SiteDataset, dest_dir: Path, page_size: int = 1000) -> Pa
         "features": features,
         "retrieved": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    tmp = dest.with_suffix(".part")
+    tmp.write_text(json.dumps(fc))
+    tmp.replace(dest)
+    return dest
+
+
+def download_wfs(url: str, type_name: str, dest: Path) -> Path:
+    """Download all features of a WFS 2.0 layer as GeoJSON in British National Grid."""
+    if dest.exists():
+        log.info("%s already downloaded", dest.name)
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    params = {
+        "service": "WFS",
+        "version": "2.0.0",
+        "request": "GetFeature",
+        "typeNames": type_name,
+        "outputFormat": "application/json",
+        "srsName": "EPSG:27700",
+    }
+    fc = _get(url, params=params).json()
+    if not fc.get("features"):
+        raise IOError(f"{type_name}: no features returned")
+    fc["retrieved"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     tmp = dest.with_suffix(".part")
     tmp.write_text(json.dumps(fc))
     tmp.replace(dest)

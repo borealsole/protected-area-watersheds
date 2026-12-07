@@ -16,6 +16,7 @@ import pyogrio
 import shapely
 
 from . import __version__
+from . import estuaries as est
 from .dem import Grid, build_mosaic, burn_streams, river_mask
 from .hydrology import condition_and_route, flow_accumulation, offshore_mask, open_sea_mask
 from .sites import load_sites
@@ -52,6 +53,10 @@ class Config:
     nearshore_m: float = 500.0
     simplify: float = 0.0
     workers: int = 4
+    # Sites covering at least this much of an estuary (in parts at least a
+    # DEM cell wide) get the whole estuary's catchment; see estuaries.py.
+    estuaries: bool = True
+    estuary_min_ha: float = est.MIN_HA
 
 
 def flow_directions(cfg: Config) -> tuple[dict[str, Path], Grid]:
@@ -113,6 +118,13 @@ def _write_geoparquet(gdf: gpd.GeoDataFrame, path: Path, meta: dict) -> None:
     pq.write_table(table.replace_schema_metadata(md), path, compression="zstd")
 
 
+def _names(estuaries, col: str, idx) -> str:
+    """'; '-joined values of ``col`` for the estuaries at row positions ``idx``."""
+    if estuaries is None or not idx:
+        return ""
+    return "; ".join(str(v) for v in estuaries[col].values[list(idx)])
+
+
 def _write_geopackage(gdf: gpd.GeoDataFrame, path: Path, layer: str, meta: dict) -> None:
     """Write a GeoPackage copy; ``meta`` goes into the layer's GDAL metadata."""
     path.unlink(missing_ok=True)
@@ -133,20 +145,32 @@ def run(cfg: Config) -> dict[str, Path]:
     retrieved = {k: json.loads(p.read_text())["retrieved"] for k, p in site_files.items()}
     sites = {k: load_sites(p, SITE_DATASETS[k]) for k, p in site_files.items()}
 
+    estuaries = None
+    if cfg.estuaries:
+        est_files = est.download_estuaries(cfg.workdir / "raw" / "estuaries")
+        estuaries = est.load_estuaries(est_files)
+        log.info("%d estuaries (WFD transitional water bodies, lagoons excluded)", len(estuaries))
+
     grids, grid = flow_directions(cfg)
 
     tasks = []
     for k, gdf in sites.items():
-        for code, name, geom in zip(gdf.site_code, gdf.site_name, gdf.geometry):
-            tasks.append((k, code, name, shapely.to_wkb(geom), geom.area))
+        covers = (est.covered_estuaries(gdf.geometry, estuaries, cfg.estuary_min_ha)
+                  if estuaries is not None else [[] for _ in range(len(gdf))])
+        for code, name, geom, e in zip(gdf.site_code, gdf.site_name, gdf.geometry, covers):
+            tasks.append((k, code, name, shapely.to_wkb(geom), tuple(e), geom.area))
+    if estuaries is not None:
+        log.info("%d sites cover part of an estuary", sum(bool(t[4]) for t in tasks))
     # Large sites first: they tend to have the largest watersheds.
-    tasks.sort(key=lambda t: -t[4])
-    tasks = [t[:4] for t in tasks]
+    tasks.sort(key=lambda t: -t[5])
+    tasks = [t[:5] for t in tasks]
     log.info("Delineating %d site watersheds with %d workers", len(tasks), cfg.workers)
 
     results: dict[str, list] = {k: [] for k in sites}
     t1 = time.perf_counter()
-    for i, res in enumerate(delineate_all(tasks, grids, grid, cfg.workers, cfg.simplify), 1):
+    for i, res in enumerate(delineate_all(
+            tasks, grids, grid, cfg.workers, cfg.simplify,
+            est.as_wkb(estuaries) if estuaries is not None else ()), 1):
         results[res["key"]].append(res)
         if i % 250 == 0 or i == len(tasks):
             log.info("  %d / %d done (%.0f s)", i, len(tasks), time.perf_counter() - t1)
@@ -167,6 +191,8 @@ def run(cfg: Config) -> dict[str, Path]:
                 "site_area_ha": [round(site_geom[r["site_code"]].area / 1e4, 2) for r in rows],
                 "site_cells": [r["site_cells"] for r in rows],
                 "clipped_cells": [r["clipped_cells"] for r in rows],
+                "estuaries": [_names(estuaries, "name", r["estuaries"]) for r in rows],
+                "estuary_ids": [_names(estuaries, "wb_id", r["estuaries"]) for r in rows],
                 "watershed_cells": [r["watershed_cells"] for r in rows],
                 "via_sea": [r["via_sea"] for r in rows],
                 "watershed_area_km2": np.round(shapely.area(geoms) / 1e6, 4),
@@ -181,18 +207,23 @@ def run(cfg: Config) -> dict[str, Path]:
                 f"of each {ds.designation} polygon, unioned with the site polygon itself."
             ),
             "licence": OGL,
-            "attribution": NE_ATTRIBUTION.format(year=year) + " " + OS_ATTRIBUTION.format(year=year),
+            "attribution": " ".join(a.format(year=year) for a in (
+                NE_ATTRIBUTION, OS_ATTRIBUTION, *(est.ATTRIBUTIONS if estuaries is not None else ()))),
             "source_sites": f"{ds.landing_page} (retrieved {retrieved[k]})",
             "source_dem": "OS Terrain 50 (ASCII grid), https://www.ordnancesurvey.co.uk/products/os-terrain-50",
             "source_rivers": (
                 "OS Open Rivers, https://www.ordnancesurvey.co.uk/products/os-open-rivers"
                 if cfg.burn_rivers else "not used"
             ),
+            "source_estuaries": (
+                est.sources_text(est_files) if estuaries is not None else "not used"),
             "processing": json.dumps(
                 {"package": f"protected-area-watersheds {__version__}",
                  "cellsize_m": grid.cellsize, "bounds": cfg.bounds,
                  "burn_rivers": cfg.burn_rivers, "burn_depth_m": cfg.burn_depth,
                  "nearshore_m": cfg.nearshore_m,
+                 "estuaries": cfg.estuaries, "estuary_min_ha": cfg.estuary_min_ha,
+                 "estuary_open_m": est.OPEN_M,
                  "simplify_m": cfg.simplify}
             ),
         }

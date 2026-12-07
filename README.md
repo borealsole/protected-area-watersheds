@@ -34,6 +34,8 @@ QGIS before 3.30). Both formats can also be downloaded from the [web map](#web-m
 | `site_area_ha` | area of the (dissolved) site polygon |
 | `site_cells` | number of 50 m DEM cells representing the site |
 | `clipped_cells` | site cells dropped because they only clip a passing river (see method, step 4) |
+| `estuaries` | estuaries the site covers part of, whose whole catchments are included (see method, step 7); `; `-separated, empty if none |
+| `estuary_ids` | WFD water body IDs of those estuaries |
 | `watershed_cells` | number of land cells in the watershed (site cells included) |
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal or near-shore sea outside the site (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
@@ -87,6 +89,20 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
    sea more than 500 m from land, because flat routing there is arbitrary and would let a
    coastal site inherit catchments whose water only passes it offshore. Harbours, inlets
    and river mouths stay connected.
+7. **Estuaries.** In an estuary, D8 sends each river along one arbitrary path across the
+   tidal flats to the sea, but tides mix its water through the whole estuary. A site
+   covering only part of an estuary (one shore, a saltmarsh, the mouth) would otherwise
+   miss rivers whose path happens to bypass it. An example is the Coquet at Amble, which
+   leaves through a gap in Northumberland Shore SSSI. So when a site covers part of an
+   estuary, every cell of the estuary is traced upstream with the site, and the watershed
+   includes **every catchment draining into that estuary**. Estuaries are the Water
+   Framework Directive *transitional* water bodies of the Environment Agency and Natural
+   Resources Wales (for the Dee, Wye, Usk and Severn), excluding saline lagoons. A site
+   "covers part" of an estuary when their overlap has at least 1 ha in parts at least one
+   cell (50 m) wide. This ignores boundary slivers where the two datasets trace the same
+   shoreline or tidal limit slightly differently. The clip filter of step 4 still applies
+   to non-tidal confluences: the River Mease SAC does not receive the Trent. 226 sites
+   cover part of at least one of the 121 estuaries.
 
 ### Validation
 
@@ -108,9 +124,9 @@ polygon lies entirely within its watershed.
 
 ### Performance
 
-A full run takes about 5 minutes on 4 cores with 16 GB RAM, plus download time. The DEM
+A full run takes about 6 minutes on 4 cores with 16 GB RAM, plus download time. The DEM
 mosaic takes 5 s, conditioning and routing 196 million cells about 60 s, and delineating
-all 4,549 sites about 3 minutes. The kernels are compiled with numba. The flow grid is
+all 4,549 sites about 4 minutes. The kernels are compiled with numba. The flow grid is
 memory-mapped, so all workers share one copy, and per-worker search buffers only commit
 memory in proportion to the largest watershed.
 
@@ -127,6 +143,7 @@ code) for exploring the outputs:
 * **click anywhere to list every protected site that location drains into**, across all
   four designations;
 * open each site's Natural England record;
+* see which estuaries' catchments a site includes;
 * download every layer as GeoParquet or GeoPackage; light and dark themes; works on phones.
 
 `.github/workflows/pages.yml` builds and deploys it to GitHub Pages on every push to
@@ -152,11 +169,11 @@ protected-area-watersheds --workdir work --outdir outputs --workers 4
 
 Downloads (about 400 MB) and intermediate grids go to `--workdir`. They are cached between
 runs and must not be committed (they are git-ignored). Options include `--designations`,
-`--bounds`, `--no-burn`, `--burn-depth`, `--nearshore-m` and `--simplify`; see
-`protected-area-watersheds --help`.
+`--bounds`, `--no-burn`, `--burn-depth`, `--nearshore-m`, `--no-estuaries`,
+`--estuary-min-ha` and `--simplify`; see `protected-area-watersheds --help`.
 
-The run needs network access to `environment.data.gov.uk`, `api.os.uk` and the OS download
-host it redirects to. Tests: `pip install -e .[test] && pytest`.
+The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`, `api.os.uk`
+and the OS download host it redirects to. Tests: `pip install -e .[test] && pytest`.
 
 ## Caveats
 
@@ -170,19 +187,30 @@ host it redirects to. Tests: `pip install -e .[test] && pytest`.
   belongs to the watershed. For example, Sefton Coast receives the Mersey and Middle Hope
   receives the Bristol Avon in this way. Filter on `via_sea`, or rerun with a different
   `--nearshore-m`, if your application needs a stricter or looser rule.
+* **Estuary catchments** (step 7) are added whatever the site's features, so a small
+  intertidal or cliff-foot SSSI on the Severn or the Thames receives the whole river basin.
+  Use the `estuaries` column to identify these sites, or rerun with `--no-estuaries` for
+  the purely D8 watersheds. Open coasts and bays that are not transitional water bodies
+  (for example the Solent itself, or Morecambe Bay outside its estuaries) are not treated
+  as estuaries.
 * A site bordering a large river includes that river's catchment only if site cells (cell
   centres, or narrow parts) lie on the modelled channel.
 
 ## Licence
 
 * **Code:** MIT, see [`LICENSE`](LICENSE).
-* **Data in `outputs/`:** derived from Natural England and Ordnance Survey data under the
+* **Data in `outputs/`:** derived from Natural England, Ordnance Survey, Environment Agency and
+  Natural Resources Wales data under the
   [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
   When using it, you must include this attribution:
 
   > © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
   > Contains OS data © Crown copyright and database right 2026.
+  > Contains Environment Agency information © Environment Agency and/or database right 2026.
+  > Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights
+  > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
+  > Database Right.
 
   See [`outputs/LICENCE.md`](outputs/LICENCE.md) for the full source list. The watersheds are
   a modelled product: they are not an official boundary, and no endorsement by Natural
-  England or Ordnance Survey is implied.
+  England, Ordnance Survey, the Environment Agency or Natural Resources Wales is implied.
