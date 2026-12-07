@@ -39,6 +39,9 @@ def main(argv=None) -> None:
     p.add_argument("--estuary-min-ha", type=float, default=1.0,
                    help="minimum coverage (ha, in parts at least one cell wide) of an estuary "
                         "for a site to receive its whole catchment (default: 1)")
+    p.add_argument("--no-marine", action="store_true",
+                   help="do not give marine and coastal sites the land draining to the coastal "
+                        "water bodies and OSPAR assessment units they cover")
     p.add_argument("--simplify", type=float, default=0.0,
                    help="Douglas-Peucker tolerance (m) applied to raster watershed outlines")
     p.add_argument("--workers", type=int, default=4, help="parallel worker processes")
@@ -54,7 +57,8 @@ def main(argv=None) -> None:
     run(Config(workdir=a.workdir, outdir=a.outdir, designations=a.designations,
                bounds=tuple(a.bounds), burn_rivers=not a.no_burn, burn_depth=a.burn_depth, nearshore_m=a.nearshore_m,
                simplify=a.simplify, workers=a.workers,
-               estuaries=not a.no_estuaries, estuary_min_ha=a.estuary_min_ha))
+               estuaries=not a.no_estuaries, estuary_min_ha=a.estuary_min_ha,
+               marine=not a.no_marine))
 
 
 if __name__ == "__main__":

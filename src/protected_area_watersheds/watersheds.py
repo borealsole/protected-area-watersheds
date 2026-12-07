@@ -14,7 +14,8 @@ from rasterio import features
 from shapely.geometry import shape
 
 from .dem import Grid
-from .hydrology import drop_clipped_seeds, upstream_cells
+from .hydrology import NODATA, drop_clipped_seeds, upstream_cells
+from .marine import MIN_OFFSHORE_KM2, lookup_at
 from .sites import site_cells
 
 log = logging.getLogger(__name__)
@@ -30,6 +31,7 @@ _QUEUE: np.ndarray | None = None
 _SIMPLIFY = 0.0
 _ESTUARIES: list = []  # WKB of estuary polygons, indexed as in the tasks
 _ESTUARY_SEEDS: dict[int, np.ndarray] = {}  # per-worker cache
+_MARINE: dict | None = None  # marine drainage index and tables (see marine.py)
 
 
 # Clip filter: see hydrology.drop_clipped_seeds.
@@ -37,8 +39,8 @@ CLIP_MAX_RUN = 3  # cells (150 m)
 CLIP_MIN_ACC = 400  # cells (1 km2)
 
 
-def _init_worker(grids: dict, grid: Grid, simplify: float, estuaries=()) -> None:
-    global _G, _DIRS, _ACC, _SEA, _OFFSHORE, _VISITED, _QUEUE, _SIMPLIFY, _ESTUARIES
+def _init_worker(grids: dict, grid: Grid, simplify: float, estuaries=(), marine=None) -> None:
+    global _G, _DIRS, _ACC, _SEA, _OFFSHORE, _VISITED, _QUEUE, _SIMPLIFY, _ESTUARIES, _MARINE
     _G = grid
     # Memory-mapped and read-only: all workers share the page cache.
     _DIRS, _ACC, _SEA, _OFFSHORE = (
@@ -53,15 +55,48 @@ def _init_worker(grids: dict, grid: Grid, simplify: float, estuaries=()) -> None
     _SIMPLIFY = simplify
     _ESTUARIES = list(estuaries)
     _ESTUARY_SEEDS.clear()
+    _MARINE = None
+    if marine is not None:
+        _MARINE = dict(marine)
+        for k in ("cells", "offsets", "zone", "lookup"):
+            _MARINE[k] = np.load(grids[f"marine_{k}" if f"marine_{k}" in grids else k], mmap_mode="r")
+        _MARINE["zone"] = np.asarray(_MARINE["zone"]).reshape(-1)
+
+
+def marine_units(all_cells: np.ndarray, coastal: tuple) -> tuple[tuple, tuple, np.ndarray]:
+    """OSPAR units a site covers offshore, and the land cells draining to its marine units.
+
+    ``coastal`` are the coastal water bodies the site covers.  Returns
+    ``(coastal, ospar, cells)``.
+    """
+    m = _MARINE
+    off = all_cells[((_DIRS[all_cells] == NODATA) | (_SEA[all_cells] == 1))
+                    & (m["zone"][all_cells] == 0)]
+    ospar: tuple = ()
+    if off.size:
+        r = off // _G.ncols
+        c = off - r * _G.ncols
+        u, n = np.unique(lookup_at(np.asarray(m["lookup"]), r, c), return_counts=True)
+        min_cells = MIN_OFFSHORE_KM2 * 1e6 / _G.cellsize ** 2
+        ospar = tuple(int(v) - 1 for v, k in zip(u, n) if v > 0 and k >= min_cells)
+    nc = m["n_coastal"]
+    labels = {i + 1 for i in coastal}
+    for j in ospar:
+        labels.add(nc + j + 1)
+        labels.update(i + 1 for i, f in enumerate(m["feeds"]) if j in f)
+    offs = m["offsets"]
+    parts = [np.asarray(m["cells"][offs[lab]:offs[lab + 1]]) for lab in sorted(labels)]
+    cells = np.concatenate(parts).astype(np.int64) if parts else np.empty(0, np.int64)
+    return coastal, ospar, cells
 
 
 def _polygon_seeds(geom) -> tuple[np.ndarray, int, int]:
     """Cells of a polygon, less touched-only cells that just clip a passing river.
 
-    Returns ``(seeds, n_clipped, n_cells_before_clipping)``.
+    Returns ``(seeds, n_clipped, all_cells)``.
     """
     seeds, touched_only = site_cells(geom, _G)
-    n = int(seeds.size)
+    n = seeds
     clipped = 0
     if touched_only.any():
         keep = drop_clipped_seeds(_DIRS, _ACC, _G.nrows, _G.ncols, seeds, touched_only,
@@ -103,9 +138,11 @@ def delineate(task):
     """
     key, code, name, wkb = task[:4]
     est = task[4] if len(task) > 4 else ()
+    coastal = task[5] if len(task) > 5 else ()
     t0 = time.perf_counter()
     geom = shapely.from_wkb(wkb)
-    site_seeds, clipped, n_seeds = _polygon_seeds(geom)
+    site_seeds, clipped, all_cells = _polygon_seeds(geom)
+    n_seeds = int(all_cells.size)
     seeds = site_seeds
     if est:
         seeds = np.unique(np.concatenate([site_seeds] + [estuary_seeds(i) for i in est]))
@@ -118,6 +155,11 @@ def delineate(task):
     # outside them?
     via_sea = bool(np.setdiff1d(cells[in_sea], seeds, assume_unique=True).size)
     cells = cells[~in_sea]
+    ospar: tuple = ()
+    if _MARINE is not None and all_cells.size:
+        coastal, ospar, extra = marine_units(all_cells, coastal)
+        if extra.size:
+            cells = np.union1d(cells, extra)
     if cells.size:
         ws = cells_to_polygon(cells, _G)
         if _SIMPLIFY > 0:
@@ -135,6 +177,8 @@ def delineate(task):
         "site_cells": n_seeds,
         "clipped_cells": clipped,
         "estuaries": tuple(est),
+        "coastal": tuple(coastal),
+        "ospar": tuple(ospar),
         "watershed_cells": int(cells.size),
         "via_sea": via_sea,
         "wkb": shapely.to_wkb(ws),
@@ -143,7 +187,7 @@ def delineate(task):
 
 
 def delineate_all(tasks, grids: dict, grid: Grid, workers: int, simplify: float = 0.0,
-                  estuaries=()):
+                  estuaries=(), marine=None):
     """Delineate all ``tasks`` in a pool of worker processes.
 
     Yields result dicts as they complete.  Tasks should be ordered largest
@@ -151,5 +195,5 @@ def delineate_all(tasks, grids: dict, grid: Grid, workers: int, simplify: float 
     """
     workers = max(1, min(workers, os.cpu_count() or 1))
     ctx = get_context("fork")
-    with ctx.Pool(workers, _init_worker, ({k: str(v) for k, v in grids.items()}, grid, simplify, list(estuaries))) as pool:
+    with ctx.Pool(workers, _init_worker, ({k: str(v) for k, v in grids.items()}, grid, simplify, list(estuaries), marine)) as pool:
         yield from pool.imap_unordered(delineate, tasks, chunksize=1)

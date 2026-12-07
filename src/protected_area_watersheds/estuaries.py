@@ -139,7 +139,10 @@ def covered_estuaries(sites: gpd.GeoSeries, estuaries: gpd.GeoDataFrame,
     est_geoms = np.asarray(estuaries.geometry.values)
     si, ei = estuaries.sindex.query(site_geoms, predicate="intersects")
     for s, e in zip(si, ei):
-        ov = shapely.intersection(site_geoms[s], est_geoms[e])
+        # clipping to the site's bounding box first is much faster for long
+        # coastal water bodies and gives the same intersection
+        ov = shapely.intersection(
+            site_geoms[s], shapely.clip_by_rect(est_geoms[e], *shapely.bounds(site_geoms[s])))
         if ov.is_empty or ov.area < min_ha * 1e4:
             continue
         opened = shapely.buffer(shapely.buffer(ov, -open_m, quad_segs=4), open_m, quad_segs=4)

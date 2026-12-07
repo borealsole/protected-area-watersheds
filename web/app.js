@@ -39,6 +39,8 @@
         viaSea: r[f.via_sea], clipped: r[f.clipped], wsBbox: r[f.ws_bbox], siteBbox: r[f.site_bbox],
         neUrl: idx.ne_url + encodeURIComponent(r[f.ne_code]),
         estuaries: f.estuaries === undefined ? "" : r[f.estuaries],
+        coastal: f.coastal_waters === undefined ? "" : r[f.coastal_waters],
+        marine: f.marine_areas === undefined ? "" : r[f.marine_areas],
       }));
       d.byCode = new Map(d.rows.map((r) => [r.code, r]));
       for (const r of d.rows) r.search = `${r.name} ${r.code}`.toLowerCase();
@@ -263,6 +265,16 @@
         el("strong", null, row.estuaries.split("; ").join(", ")), ".");
       notes.append(li);
     }
+    if (row.coastal || row.marine) {
+      const li = el("li");
+      const parts = [];
+      if (row.coastal) parts.push(`coastal waters ${row.coastal.split("; ").join(", ")}`);
+      if (row.marine) parts.push(`offshore OSPAR areas ${row.marine.split("; ").join(", ")}`);
+      li.append(el("span", "flag", "marine"),
+        " Includes all land draining to the part of the sea the site covers: ",
+        el("strong", null, parts.join("; ")), ".");
+      notes.append(li);
+    }
     box.append(notes);
 
     const actions = el("div", "actions");
@@ -428,7 +440,7 @@
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
       customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026. " +
-        "Estuaries: © Environment Agency and Natural Resources Wales",
+        "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. Offshore areas: OSPAR",
     }));
     map.on("style.load", addOverlays);
     map.on("load", () => {

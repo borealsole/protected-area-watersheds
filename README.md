@@ -36,6 +36,10 @@ QGIS before 3.30). Both formats can also be downloaded from the [web map](#web-m
 | `clipped_cells` | site cells dropped because they only clip a passing river (see method, step 4) |
 | `estuaries` | estuaries the site covers part of, whose whole catchments are included (see method, step 7); `; `-separated, empty if none |
 | `estuary_ids` | WFD water body IDs of those estuaries |
+| `coastal_waters` | WFD coastal water bodies the site covers part of, whose whole drainage is included (see method, step 8) |
+| `coastal_water_ids` | WFD water body IDs of those coastal water bodies |
+| `marine_areas` | OSPAR nutrient assessment units the site covers at least 1 km² of beyond the WFD coastal zone, whose whole drainage is included (step 8) |
+| `marine_area_ids` | OSPAR IDs of those units |
 | `watershed_cells` | number of land cells in the watershed (site cells included) |
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal or near-shore sea outside the site (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
@@ -104,6 +108,29 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
    shoreline or tidal limit slightly differently. The clip filter of step 4 still applies
    to non-tidal confluences: the River Mease SAC does not receive the Trent. 213 sites
    cover part of at least one of the 122 estuaries.
+8. **Marine and coastal sites.** A site that covers part of the sea receives the land
+   draining to **that part of the sea**, not only the land whose D8 path crosses it. The
+   sea is divided into receiving waters at two scales:
+   * **Coastal water bodies**: the WFD *coastal* water bodies, which extend about one
+     nautical mile offshore (Environment Agency Cycle 4 layer, plus Natural Resources
+     Wales' Cycle 3 layer for the Welsh side of the Dee and Severn; 74 in all). Every land
+     cell is labelled with the coastal water body its D8 path first reaches, whether through
+     a river, an estuary or overland flow straight off a cliff. Paths that leave the DEM
+     coast elsewhere go to the coastal water body within 2 km.
+   * **Offshore areas**: the
+     [OSPAR](https://www.ospar.org/) eutrophication (nutrient concentration) assessment
+     units of the Quality Status Report 2023, which group waters receiving the same
+     nutrient inputs, delimited using salinity, modelled river plumes and circulation (for example the Humber and Wash plume, the Thames plume, the Liverpool Bay
+     plume). Each coastal water body feeds the unit(s) that hold at least 10% of its area
+     or its majority, so the Humber's drainage reaches the Humber plume unit. Land
+     draining straight to an unmapped coast goes to the nearest unit by sea.
+
+   A site gets the drainage of every coastal water body it covers part of (same 1 ha / one
+   cell rule as estuaries), and the drainage of every OSPAR unit in which at least 1 km² of
+   the site lies beyond the coastal and transitional zone, including all coastal water
+   bodies that feed that unit. 297 sites cover part of a coastal water body; offshore
+   sites such as Liverpool Bay SPA or Southern North Sea SAC receive whole regional seas'
+   catchments.
 
 ### Validation
 
@@ -125,9 +152,10 @@ polygon lies entirely within its watershed.
 
 ### Performance
 
-A full run takes about 6 minutes on 4 cores with 16 GB RAM, plus download time. The DEM
-mosaic takes 5 s, conditioning and routing 196 million cells about 60 s, and delineating
-all 4,549 sites about 4 minutes. The kernels are compiled with numba. The flow grid is
+A full run takes about 16 minutes on 4 cores with 16 GB RAM, plus download time. The DEM
+mosaic takes 5 s, conditioning and routing 196 million cells about 60 s, labelling every
+cell's receiving water about 1 minute, testing site coverage of estuaries and coastal
+waters about 5 minutes, and delineating all 4,549 sites about 8 minutes. The kernels are compiled with numba. The flow grid is
 memory-mapped, so all workers share one copy, and per-worker search buffers only commit
 memory in proportion to the largest watershed.
 
@@ -144,7 +172,7 @@ code) for exploring the outputs:
 * **click anywhere to list every protected site that location drains into**, across all
   four designations;
 * open each site's Natural England record;
-* see which estuaries' catchments a site includes;
+* see which estuaries', coastal waters' and offshore areas' catchments a site includes;
 * download every layer as GeoParquet or GeoPackage; light and dark themes; works on phones.
 
 `.github/workflows/pages.yml` builds and deploys it to GitHub Pages on every push to
@@ -171,10 +199,10 @@ protected-area-watersheds --workdir work --outdir outputs --workers 4
 Downloads (about 400 MB) and intermediate grids go to `--workdir`. They are cached between
 runs and must not be committed (they are git-ignored). Options include `--designations`,
 `--bounds`, `--no-burn`, `--burn-depth`, `--nearshore-m`, `--no-estuaries`,
-`--estuary-min-ha` and `--simplify`; see `protected-area-watersheds --help`.
+`--estuary-min-ha`, `--no-marine` and `--simplify`; see `protected-area-watersheds --help`.
 
-The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`, `api.os.uk`
-and the OS download host it redirects to. Tests: `pip install -e .[test] && pytest`.
+The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
+`odims.ospar.org`, `api.os.uk` and the OS download host it redirects to. Tests: `pip install -e .[test] && pytest`.
 
 ## Caveats
 
@@ -196,7 +224,14 @@ and the OS download host it redirects to. Tests: `pip install -e .[test] && pyte
   along the edge of Dawlish Warren and Poole Harbour along the edge of Arne. Open coasts
   and bays that are not transitional water bodies
   (for example the Solent itself, or Morecambe Bay outside its estuaries) are not treated
-  as estuaries.
+  as estuaries; they are handled as coastal waters (step 8).
+* **Marine drainage** (step 8) is deliberately inclusive: it is where land-based inputs
+  *can* reach a marine site, not a measure of how much does. Sites in large offshore units
+  get very large watersheds: about 42,000 km² for sites in the Humber/Wash plume unit
+  (e.g. The Wash and Greater Wash), and about 35,000 km² for Irish Sea sites, including
+  Scottish and Welsh land draining to the same unit (beyond England's DEM coverage only
+  land inside the DEM extent is mapped). Use the `coastal_waters` and `marine_areas`
+  columns to identify these sites, or rerun with `--no-marine`.
 * A site bordering a large river includes that river's catchment only if site cells (cell
   centres, or narrow parts) lie on the modelled channel.
 
@@ -214,7 +249,8 @@ and the OS download host it redirects to. Tests: `pip install -e .[test] && pyte
   > Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights
   > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
   > Database Right.
+  > OSPAR assessment units © OSPAR Commission (copyright waived).
 
   See [`outputs/LICENCE.md`](outputs/LICENCE.md) for the full source list. The watersheds are
   a modelled product: they are not an official boundary, and no endorsement by Natural
-  England, Ordnance Survey, the Environment Agency or Natural Resources Wales is implied.
+  England, Ordnance Survey, the Environment Agency, Natural Resources Wales or OSPAR is implied.

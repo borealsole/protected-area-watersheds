@@ -196,3 +196,31 @@ def test_covered_estuaries_ignores_boundary_slivers():
         box(100, 100, 150, 150),   # inside but only 0.25 ha: ignored
     ], crs=27700)
     assert covered_estuaries(sites, estuary) == [[0], [], [], []]
+
+
+def test_label_paths_follow_flow_to_first_marine_cell():
+    import numpy as np
+
+    from protected_area_watersheds.hydrology import OUTLET
+    from protected_area_watersheds.marine import UNASSIGNED, _label_paths
+
+    # one row flowing east (direction 0): land, land, coastal water (label 3), exit
+    dirs = np.array([0, 0, 0, OUTLET], dtype=np.uint8)
+    out = np.array([0, 0, 3, UNASSIGNED], dtype=np.uint16)
+    _label_paths(dirs, out, 1, 4, np.empty(4, dtype=np.int32))
+    assert out.tolist() == [3, 3, 3, UNASSIGNED]
+
+
+def test_nearest_fill_does_not_cross_land():
+    import numpy as np
+
+    from protected_area_watersheds.marine import _nearest_fill
+
+    # two seas separated by a land column; only the left sea has a unit
+    lab = np.zeros((3, 5), dtype=np.int32)
+    lab[1, 0] = 7
+    land = np.zeros((3, 5), dtype=np.bool_)
+    land[:, 2] = True
+    out = _nearest_fill(lab, land)
+    assert (out[:, :2] == 7).all()
+    assert (out[:, 2:] == 0).all()
