@@ -41,7 +41,7 @@ QGIS before 3.30). Both formats can also be downloaded from the [web map](#web-m
 | `marine_areas` | OSPAR nutrient assessment units the site covers at least 1 km² of beyond the WFD coastal zone, whose whole drainage is included (step 8) |
 | `marine_area_ids` | OSPAR IDs of those units |
 | `watershed_cells` | number of land cells in the watershed (site cells included) |
-| `via_sea` | `True` if some of the watershed reaches the site only across tidal or near-shore sea outside the site (see caveats) |
+| `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through the near-shore sea (step 6), or added by the estuary or marine rules (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
@@ -212,10 +212,13 @@ The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
   cell.
 * In the Fens and other artificially drained land, the DEM cannot represent pumped drainage.
 * **Estuaries and coasts:** where water only reaches a site across tidal water or the
-  near-shore sea outside it (`via_sea = True`), it is a modelling choice whether that land
-  belongs to the watershed. For example, Sefton Coast receives the Mersey and Middle Hope
-  receives the Bristol Avon in this way. Filter on `via_sea`, or rerun with a different
-  `--nearshore-m`, if your application needs a stricter or looser rule.
+  sea outside it (`via_sea = True`), it is a modelling choice whether that land belongs
+  to the watershed. Such land comes from three rules: flow paths crossing the near-shore
+  sea (step 6; for example, Sefton Coast receives the Mersey and Middle Hope the Bristol
+  Avon this way), and the estuary and marine rules (steps 7–8). The `estuaries`,
+  `coastal_waters` and `marine_areas` columns say which rules apply. For a stricter rule,
+  use only `via_sea = False` sites, or rerun with `--no-estuaries`, `--no-marine` or a
+  different `--nearshore-m`.
 * **Estuary catchments** (step 7) are added whatever the site's features, so a small
   intertidal or cliff-foot SSSI on the Severn or the Thames receives the whole river basin.
   Use the `estuaries` column to identify these sites, or rerun with `--no-estuaries` for

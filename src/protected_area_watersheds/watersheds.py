@@ -113,6 +113,16 @@ def estuary_seeds(i: int) -> np.ndarray:
     return _ESTUARY_SEEDS[i]
 
 
+def _has_extra(cells: np.ndarray, direct: np.ndarray, site: np.ndarray) -> bool:
+    """Whether ``cells`` holds any cell outside ``direct`` and ``site``."""
+    _VISITED[direct] = 1
+    _VISITED[site] = 1
+    out = bool((_VISITED[cells] == 0).any())
+    _VISITED[direct] = 0
+    _VISITED[site] = 0
+    return out
+
+
 def cells_to_polygon(cells: np.ndarray, grid: Grid):
     """Polygonise a set of flat cell indices (exact cell edges)."""
     rows = cells // grid.ncols
@@ -143,23 +153,31 @@ def delineate(task):
     geom = shapely.from_wkb(wkb)
     site_seeds, clipped, all_cells = _polygon_seeds(geom)
     n_seeds = int(all_cells.size)
-    seeds = site_seeds
+    # The site's own flow trace: land draining to it directly.
+    count = upstream_cells(_DIRS, _G.nrows, _G.ncols, site_seeds, _VISITED, _QUEUE, _OFFSHORE)
+    direct = _QUEUE[:count].astype(np.int64)
+    in_sea = _SEA[direct] == 1
+    # Did water reach the site across open sea outside it?
+    via_sea = bool(np.setdiff1d(direct[in_sea], site_seeds, assume_unique=True).size)
+    direct = direct[~in_sea]
+    cells = direct
     if est:
+        # Estuaries the site covers are traced upstream with it.
         seeds = np.unique(np.concatenate([site_seeds] + [estuary_seeds(i) for i in est]))
-    count = upstream_cells(_DIRS, _G.nrows, _G.ncols, seeds, _VISITED, _QUEUE, _OFFSHORE)
-    # Open sea is not drawn as watershed: the near-shore sea is only a route,
-    # and sea inside the site is covered exactly by the site polygon itself.
-    cells = _QUEUE[:count].astype(np.int64)
-    in_sea = _SEA[cells] == 1
-    # Did any water reach the site (or an estuary it covers) across open sea
-    # outside them?
-    via_sea = bool(np.setdiff1d(cells[in_sea], seeds, assume_unique=True).size)
-    cells = cells[~in_sea]
+        count = upstream_cells(_DIRS, _G.nrows, _G.ncols, seeds, _VISITED, _QUEUE, _OFFSHORE)
+        cells = _QUEUE[:count].astype(np.int64)
+        # Open sea is not drawn as watershed: the near-shore sea is only a
+        # route, and sea inside the site is covered by the site polygon itself.
+        cells = cells[_SEA[cells] == 0]
     ospar: tuple = ()
     if _MARINE is not None and all_cells.size:
         coastal, ospar, extra = marine_units(all_cells, coastal)
         if extra.size:
             cells = np.union1d(cells, extra)
+    if not via_sea and cells.size > direct.size:
+        # Land added by the estuary or marine rules that is not in the site's
+        # own trace (or the site itself) reaches it only across tidal water or sea.
+        via_sea = _has_extra(cells, direct, all_cells)
     if cells.size:
         ws = cells_to_polygon(cells, _G)
         if _SIMPLIFY > 0:

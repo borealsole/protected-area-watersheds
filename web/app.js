@@ -255,7 +255,7 @@
       : "Little or no land drains into the site from outside it."));
     if (row.viaSea) {
       const li = el("li");
-      li.append(el("span", "flag", "via sea"), " Part of this watershed reaches the site only across tidal or near-shore sea.");
+      li.append(el("span", "flag", "via sea"), " Part of this watershed reaches the site only across tidal water or the sea, not by draining into it directly.");
       notes.append(li);
     }
     if (row.estuaries) {
