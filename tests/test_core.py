@@ -179,3 +179,81 @@ def test_ne_site_urls():
         ds = SITE_DATASETS[k]
         assert ds.link_field == ds.code_field
         assert ds.ne_url("UK0012549") == NE_SITE_URL + "UK0012549"
+
+
+def test_covered_estuaries_ignores_boundary_slivers():
+    import geopandas as gpd
+    from shapely.geometry import box
+
+    from protected_area_watersheds.estuaries import covered_estuaries
+
+    estuary = gpd.GeoDataFrame({"wb_id": ["E"], "name": ["Estuary"]},
+                               geometry=[box(0, 0, 2000, 500)], crs=27700)
+    sites = gpd.GeoSeries([
+        box(1500, 0, 3000, 500),   # covers 7.5 ha of the estuary: counts
+        box(-500, 495, 3000, 1000),  # 5 m sliver along the shore (1.75 ha): ignored
+        box(2000, 0, 3000, 500),   # only touches the estuary's end: ignored
+        box(100, 100, 150, 150),   # inside but only 0.25 ha: ignored
+    ], crs=27700)
+    assert covered_estuaries(sites, estuary) == [[0], [], [], []]
+
+
+def test_label_paths_follow_flow_to_first_marine_cell():
+    import numpy as np
+
+    from protected_area_watersheds.hydrology import OUTLET
+    from protected_area_watersheds.marine import UNASSIGNED, _label_paths
+
+    # one row flowing east (direction 0): land, land, coastal water (label 3), exit
+    dirs = np.array([0, 0, 0, OUTLET], dtype=np.uint8)
+    out = np.array([0, 0, 3, UNASSIGNED], dtype=np.uint16)
+    _label_paths(dirs, out, 1, 4, np.empty(4, dtype=np.int32))
+    assert out.tolist() == [3, 3, 3, UNASSIGNED]
+
+
+def test_nearest_fill_does_not_cross_land():
+    import numpy as np
+
+    from protected_area_watersheds.marine import _nearest_fill
+
+    # two seas separated by a land column; only the left sea has a unit
+    lab = np.zeros((3, 5), dtype=np.int32)
+    lab[1, 0] = 7
+    land = np.zeros((3, 5), dtype=np.bool_)
+    land[:, 2] = True
+    out = _nearest_fill(lab, land)
+    assert (out[:, :2] == 7).all()
+    assert (out[:, 2:] == 0).all()
+
+
+def test_via_sea_flags_land_added_by_estuary_rule(tmp_path):
+    from protected_area_watersheds import watersheds as w
+
+    # Coast as in test_upstream_does_not_cross_open_sea: a river reaches the sea
+    # at row 5, and a cliff site sits on the coast at row 15.
+    n = 21
+    r, c = np.mgrid[0:n, 0:n].astype(np.float32)
+    z = (10 - c) * 2 + np.abs(r - 5) * 0.5
+    z[:, 10:] = -1.0
+    z[:, -1] = np.nan
+    z = z.astype(np.float32)
+    dirs = h.condition_and_route(z.copy(), 50.0).ravel()
+    acc, _ = h.flow_accumulation(dirs, n, n)
+    sea = h.open_sea_mask(z.ravel(), n, n, 10).astype(np.uint8)
+    grids = {}
+    for k, a in {"d8": dirs, "acc": acc, "sea": sea, "offshore": np.zeros(n * n, np.uint8)}.items():
+        grids[k] = tmp_path / f"{k}.npy"
+        np.save(grids[k], a)
+    grid = Grid(0, 0, n * 50.0, n * 50.0, 50.0)
+
+    def cell_box(r0, r1, c0, c1):
+        return box(c0 * 50 + 1, grid.ymax - r1 * 50 + 1, c1 * 50 - 1, grid.ymax - r0 * 50 - 1)
+
+    site = shapely.to_wkb(cell_box(15, 16, 9, 10))
+    estuary = shapely.to_wkb(cell_box(3, 8, 10, 12))
+    w._init_worker(grids, grid, 0.0, estuaries=[estuary])
+    alone = w.delineate(("k", "c", "n", site, (), ()))
+    with_est = w.delineate(("k", "c", "n", site, (0,), ()))
+    assert not alone["via_sea"]
+    assert with_est["via_sea"]
+    assert with_est["watershed_cells"] > alone["watershed_cells"]

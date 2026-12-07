@@ -38,6 +38,9 @@
         d: d.key, code: r[f.code], name: r[f.name], siteHa: r[f.site_ha], wsKm2: r[f.ws_km2],
         viaSea: r[f.via_sea], clipped: r[f.clipped], wsBbox: r[f.ws_bbox], siteBbox: r[f.site_bbox],
         neUrl: idx.ne_url + encodeURIComponent(r[f.ne_code]),
+        estuaries: f.estuaries === undefined ? "" : r[f.estuaries],
+        coastal: f.coastal_waters === undefined ? "" : r[f.coastal_waters],
+        marine: f.marine_areas === undefined ? "" : r[f.marine_areas],
       }));
       d.byCode = new Map(d.rows.map((r) => [r.code, r]));
       for (const r of d.rows) r.search = `${r.name} ${r.code}`.toLowerCase();
@@ -252,7 +255,24 @@
       : "Little or no land drains into the site from outside it."));
     if (row.viaSea) {
       const li = el("li");
-      li.append(el("span", "flag", "via sea"), " Part of this watershed reaches the site only across tidal or near-shore sea.");
+      li.append(el("span", "flag", "via sea"), " Part of this watershed reaches the site only across tidal water or the sea, not by draining into it directly.");
+      notes.append(li);
+    }
+    if (row.estuaries) {
+      const li = el("li");
+      li.append(el("span", "flag", "estuary"),
+        ` Covers part of ${row.estuaries.includes(";") ? "these estuaries" : "an estuary"}, so it includes every catchment draining into ${row.estuaries.includes(";") ? "them" : "it"}: `,
+        el("strong", null, row.estuaries.split("; ").join(", ")), ".");
+      notes.append(li);
+    }
+    if (row.coastal || row.marine) {
+      const li = el("li");
+      const parts = [];
+      if (row.coastal) parts.push(`coastal waters ${row.coastal.split("; ").join(", ")}`);
+      if (row.marine) parts.push(`offshore OSPAR areas ${row.marine.split("; ").join(", ")}`);
+      li.append(el("span", "flag", "marine"),
+        " Includes all land draining to the part of the sea the site covers: ",
+        el("strong", null, parts.join("; ")), ".");
       notes.append(li);
     }
     box.append(notes);
@@ -419,7 +439,8 @@
     map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
-      customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026",
+      customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026. " +
+        "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. Offshore areas: OSPAR",
     }));
     map.on("style.load", addOverlays);
     map.on("load", () => {
