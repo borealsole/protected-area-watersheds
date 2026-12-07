@@ -24,7 +24,7 @@ If you use or redistribute these files, include this attribution:
 | [Sites of Special Scientific Interest (England)](https://environment.data.gov.uk/dataset/ba8dc201-66ef-4983-9d46-7378af21027e) | Natural England, via the Defra Data Services Platform | OGL v3.0 | site polygons |
 | [OS Terrain 50](https://www.ordnancesurvey.co.uk/products/os-terrain-50) | Ordnance Survey (OS OpenData) | OGL v3.0 | flow directions |
 | [OS Open Rivers](https://www.ordnancesurvey.co.uk/products/os-open-rivers) | Ordnance Survey (OS OpenData) | OGL v3.0 | stream burning |
-| [WFD Transitional and Coastal Water Bodies Cycle 2](https://environment.data.gov.uk/dataset/fdedb957-380d-4051-8a8e-284bb9815029) | Environment Agency, via the Defra Data Services Platform | OGL v3.0 | estuaries (transitional water bodies) |
+| [WFD Transitional and Coastal Water Bodies Cycle 4 Classification 2025 (Full Resolution)](https://www.data.gov.uk/dataset/feb8a0c2-e53b-4bde-add2-5d349faffc1f/wfd-transitional-and-coastal-water-bodies-cycle-4-classification-2025-full-resolution) | Environment Agency | OGL v3.0 | estuaries (transitional water bodies) |
 | [WFD Transitional Waterbodies Cycle 3](https://datamap.gov.wales/layers/geonode:nrw_wfd_transitional_c3_baseline_classification) | Natural Resources Wales (DataMapWales) | OGL v3.0 | estuaries in Wales and across the border (Dee, Wye, Usk, Severn) |
 
 The watersheds are a modelled product. They do not represent an official

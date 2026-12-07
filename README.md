@@ -96,13 +96,14 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
    leaves through a gap in Northumberland Shore SSSI. So when a site covers part of an
    estuary, every cell of the estuary is traced upstream with the site, and the watershed
    includes **every catchment draining into that estuary**. Estuaries are the Water
-   Framework Directive *transitional* water bodies of the Environment Agency and Natural
-   Resources Wales (for the Dee, Wye, Usk and Severn), excluding saline lagoons. A site
+   Framework Directive *transitional* water bodies, excluding saline lagoons. In England
+   they come from the Environment Agency's Cycle 4 (2025) full-resolution layer; Natural
+   Resources Wales' Cycle 3 layer adds the Dee, Wye, Usk and Severn Lower. A site
    "covers part" of an estuary when their overlap has at least 1 ha in parts at least one
    cell (50 m) wide. This ignores boundary slivers where the two datasets trace the same
    shoreline or tidal limit slightly differently. The clip filter of step 4 still applies
-   to non-tidal confluences: the River Mease SAC does not receive the Trent. 226 sites
-   cover part of at least one of the 121 estuaries.
+   to non-tidal confluences: the River Mease SAC does not receive the Trent. 213 sites
+   cover part of at least one of the 122 estuaries.
 
 ### Validation
 
@@ -190,7 +191,10 @@ and the OS download host it redirects to. Tests: `pip install -e .[test] && pyte
 * **Estuary catchments** (step 7) are added whatever the site's features, so a small
   intertidal or cliff-foot SSSI on the Severn or the Thames receives the whole river basin.
   Use the `estuaries` column to identify these sites, or rerun with `--no-estuaries` for
-  the purely D8 watersheds. Open coasts and bays that are not transitional water bodies
+  the purely D8 watersheds. A site that only borders an estuary, without covering any of
+  it, does not receive its catchment. For example, the Cycle 4 boundaries trace the Exe
+  along the edge of Dawlish Warren and Poole Harbour along the edge of Arne. Open coasts
+  and bays that are not transitional water bodies
   (for example the Solent itself, or Morecambe Bay outside its estuaries) are not treated
   as estuaries.
 * A site bordering a large river includes that river's catchment only if site cells (cell

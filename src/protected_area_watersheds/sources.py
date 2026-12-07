@@ -237,3 +237,24 @@ def download_wfs(url: str, type_name: str, dest: Path) -> Path:
     tmp.write_text(json.dumps(fc))
     tmp.replace(dest)
     return dest
+
+
+def download_file(url: str, dest: Path) -> Path:
+    """Download ``url`` to ``dest`` (cached), recording the retrieval time.
+
+    The time is written to ``<dest>.retrieved``.
+    """
+    if dest.exists():
+        log.info("%s already downloaded", dest.name)
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with _session.get(url, stream=True, timeout=600) as r:
+        r.raise_for_status()
+        with open(tmp, "wb") as f:
+            for chunk in r.iter_content(1 << 22):
+                f.write(chunk)
+    tmp.replace(dest)
+    dest.with_suffix(dest.suffix + ".retrieved").write_text(
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    return dest

@@ -28,19 +28,20 @@ import numpy as np
 import pandas as pd
 import shapely
 
-from .sources import EA_ATTRIBUTION, NRW_ATTRIBUTION, SiteDataset, download_sites, download_wfs
+from .sources import EA_ATTRIBUTION, NRW_ATTRIBUTION, download_file, download_wfs
 
-# Environment Agency: WFD Transitional and Coastal Water Bodies Cycle 2
-# (2019 classification), via the same OGC API Features endpoint as the
-# site layers.  Open Government Licence.
-EA_TRAC = SiteDataset(
-    "ea_wfd_trac",
-    "WFD transitional or coastal water body",
-    "fdedb957-380d-4051-8a8e-284bb9815029",
-    "WFD_Transitional_And_Coastal_Water_Bodies_Cycle_2_2019",
-    "wb_id",
-    "wb_name",
-    "WFD Transitional and Coastal Water Bodies Cycle 2",
+# Environment Agency: WFD Transitional and Coastal Water Bodies Cycle 4
+# Classification 2025 (Full Resolution), the GeoPackage download listed on
+# data.gov.uk.  Open Government Licence.
+EA_TRAC_TITLE = "WFD Transitional and Coastal Water Bodies Cycle 4 Classification 2025 (Full Resolution)"
+EA_TRAC_PAGE = (
+    "https://www.data.gov.uk/dataset/feb8a0c2-e53b-4bde-add2-5d349faffc1f/"
+    "wfd-transitional-and-coastal-water-bodies-cycle-4-classification-2025-full-resolution"
+)
+EA_TRAC_FILE = "WFD_Transitional_and_Coastal_Water_Bodies_Cycle_4_Classification_2025_Full_Resolution.gpkg"
+EA_TRAC_URL = (
+    "https://environment.data.gov.uk/api/file/download"
+    f"?fileDataSetId=f087746c-2c45-4717-aad1-868ca9b1ee90&fileName={EA_TRAC_FILE}.zip"
 )
 
 
@@ -77,7 +78,7 @@ MIN_HA = 1.0
 def download_estuaries(dest_dir: Path) -> dict[str, Path]:
     """Download both estuary layers (cached in ``dest_dir``)."""
     return {
-        "ea": download_sites(EA_TRAC, dest_dir),
+        "ea": download_file(EA_TRAC_URL, dest_dir / f"{EA_TRAC_FILE}.zip"),
         "nrw": download_wfs(NRW_TRANSITIONAL.url, NRW_TRANSITIONAL.type_name,
                             dest_dir / f"{NRW_TRANSITIONAL.key}.geojson"),
     }
@@ -86,7 +87,7 @@ def download_estuaries(dest_dir: Path) -> dict[str, Path]:
 def sources_text(files: dict[str, Path]) -> str:
     """Source description, with retrieval times, for output metadata."""
     return (
-        f"{EA_TRAC.plural}, Environment Agency, {EA_TRAC.landing_page} "
+        f"{EA_TRAC_TITLE}, Environment Agency, {EA_TRAC_PAGE} "
         f"(retrieved {_retrieved(files['ea'])}); {NRW_TRANSITIONAL.title}, Natural Resources "
         f"Wales, {NRW_TRANSITIONAL.landing_page} (retrieved {_retrieved(files['nrw'])}). "
         "Transitional water bodies other than lagoons."
@@ -94,7 +95,11 @@ def sources_text(files: dict[str, Path]) -> str:
 
 
 def _retrieved(path: Path) -> str:
-    return json.loads(Path(path).read_text())["retrieved"]
+    path = Path(path)
+    side = path.with_suffix(path.suffix + ".retrieved")
+    if side.exists():
+        return side.read_text().strip()
+    return json.loads(path.read_text())["retrieved"]
 
 
 def load_estuaries(files: dict[str, Path]) -> gpd.GeoDataFrame:
@@ -107,10 +112,12 @@ def load_estuaries(files: dict[str, Path]) -> gpd.GeoDataFrame:
     Returns columns ``wb_id``, ``name`` (title case) and ``geometry``
     (EPSG:27700), sorted by ``wb_id``.
     """
-    ea = gpd.read_file(files["ea"]).set_crs(27700, allow_override=True)
-    ea = ea[ea["wb_cat"].str.lower().str.startswith("transi")
-            & ~ea["typology"].str.contains("lagoon", case=False, na=False)]
-    ea = ea.rename(columns={"wb_name": "name"})[["wb_id", "name", "geometry"]]
+    ea = gpd.read_file(f"/vsizip/{Path(files['ea']).resolve()}/{EA_TRAC_FILE}")
+    ea = ea.set_crs(27700, allow_override=True)
+    ea = ea[ea["water_body_type"].str.lower().str.startswith("transi")
+            & ~ea["water_body_typology"].str.contains("lagoon", case=False, na=False)]
+    ea = ea.rename(columns={"water_body_id": "wb_id", "water_body_name": "name"})
+    ea = ea[["wb_id", "name", "geometry"]]
     parts = [ea]
     if "nrw" in files:
         nrw = gpd.read_file(files["nrw"]).set_crs(27700, allow_override=True)
