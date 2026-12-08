@@ -233,3 +233,6 @@ work/
 # Generated web map data (built by CI from outputs/)
 web/data/
 _site/
+
+# Cached EA LIDAR windows (all rights reserved; never commit)
+*.tif

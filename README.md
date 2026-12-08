@@ -235,6 +235,10 @@ The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
   Bay SPA and Solway Firth SPA (including Welsh and Scottish land draining to the same
   unit, as far as the DEM extent reaches), and 64,000 km² for Southern North Sea SAC. Use the `coastal_waters` and `marine_areas`
   columns to identify these sites, or rerun with `--no-marine`.
+* **Resolution:** 50 m divides are uncertain to about half a cell. That matters for the
+  ~2,200 sites with watersheds of 2 km² or less, but not for large catchments. See
+  [`docs/lidar_exploration.md`](docs/lidar_exploration.md) for a comparison with 1 m EA
+  LIDAR flow directions.
 * A site bordering a large river includes that river's catchment only if site cells (cell
   centres, or narrow parts) lie on the modelled channel.
 

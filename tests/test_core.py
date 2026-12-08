@@ -257,3 +257,17 @@ def test_via_sea_flags_land_added_by_estuary_rule(tmp_path):
     assert not alone["via_sea"]
     assert with_est["via_sea"]
     assert with_est["watershed_cells"] > alone["watershed_cells"]
+
+
+def test_lidar_esri_directions_and_window_edges():
+    from protected_area_watersheds.lidar import window_directions
+
+    # ESRI D8: 1 E, 2 SE, 4 S, 8 SW, 16 W, 32 NW, 64 N, 128 NE; 0 = no data
+    raw = np.array([[64, 1, 4], [16, 0, 1], [8, 4, 2]], np.uint8)
+    d = window_directions(raw)
+    assert d[1, 1] == h.NODATA
+    assert d[0, 0] == h.OUTLET  # north, off the window
+    assert d[0, 1] == 0  # east, stays inside
+    assert d[1, 2] == h.OUTLET and d[2, 2] == h.OUTLET and d[2, 0] == h.OUTLET
+    assert d[0, 2] == 2  # south
+    assert d[1, 0] == h.OUTLET  # west, off the window
