@@ -271,3 +271,54 @@ def test_lidar_esri_directions_and_window_edges():
     assert d[1, 2] == h.OUTLET and d[2, 2] == h.OUTLET and d[2, 0] == h.OUTLET
     assert d[0, 2] == 2  # south
     assert d[1, 0] == h.OUTLET  # west, off the window
+
+
+def _signatures(dirs, bits):
+    from protected_area_watersheds.lidar_bands import label_paths
+
+    nr, nc = dirs.shape
+    n = dirs.size
+    out = np.zeros(n, np.uint64)
+    label_paths(dirs.ravel(), nr, nc, np.ones(n, np.uint8), np.zeros(n, np.uint64),
+                bits.ravel(), out, np.zeros(n, np.uint8), np.empty(n, np.int32))
+    return out
+
+
+def test_band_refinement_reproduces_full_fine_labelling():
+    from protected_area_watersheds.lidar_bands import refine
+
+    f = 10  # fine cells per coarse cell
+    rng = np.random.default_rng(1)
+    nf = 200
+    r, c = np.mgrid[0:nf, 0:nf].astype(np.float32)
+    z = (nf - r) * 0.2 + 3 * np.abs(np.sin(c / 31.0)) * 10 + rng.random((nf, nf)) * 2
+    z = z.astype(np.float32)
+    fine = h.condition_and_route(z.copy(), 1.0)
+    coarse_z = z.reshape(nf // f, f, nf // f, f).mean(axis=(1, 3)).astype(np.float32)
+    coarse = h.condition_and_route(coarse_z.copy(), 10.0)
+    # three "sites" (bits 1, 2, 4), one nested in another
+    sites = [(150, 170, 20, 60), (150, 170, 100, 160), (155, 165, 110, 130)]
+    bits = np.zeros((nf, nf), np.uint64)
+    for k, (r0, r1, c0, c1) in enumerate(sites):
+        bits[r0:r1, c0:c1] |= np.uint64(1 << k)
+    cbits = bits[f // 2::f, f // 2::f].copy()  # coarse cell centres
+    s50 = _signatures(coarse, cbits).reshape(coarse.shape)
+    base = (np.repeat(np.repeat(s50, f, 0), f, 1) | bits).ravel()
+    ref = _signatures(fine, bits)
+    # band: fine cells in coarse cells within 1 coarse cell of a signature change
+    edge = np.zeros(s50.shape, bool)
+    for dr, dc in [(0, 1), (1, 0), (1, 1), (1, -1)]:
+        a = s50[max(dr, 0):, max(dc, 0):s50.shape[1] + min(dc, 0)]
+        b = s50[:s50.shape[0] - dr, max(-dc, 0):s50.shape[1] - max(dc, 0)]
+        d = a != b
+        edge[max(dr, 0):, max(dc, 0):s50.shape[1] + min(dc, 0)] |= d
+        edge[:s50.shape[0] - dr, max(-dc, 0):s50.shape[1] - max(dc, 0)] |= d
+    band = edge.copy()
+    band[1:] |= edge[:-1]; band[:-1] |= edge[1:]
+    band[:, 1:] |= band[:, :-1].copy(); band[:, :-1] |= band[:, 1:].copy()
+    active = np.repeat(np.repeat(band, f, 0), f, 1).astype(np.uint8).ravel()
+    assert 0 < active.mean() < 0.9
+    labels, seen, rounds, expanded = refine(fine.ravel(), nf, nf, active, base, bits.ravel())
+    assert (base != ref).any()  # the coarse model alone is wrong somewhere
+    assert (labels == ref).all()
+    assert seen.mean() < 1.0
