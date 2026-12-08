@@ -168,6 +168,9 @@ def main() -> None:
     rows = []
     summary = {"window_km2": nr1 * nc1 / 1e6, "units": int(units.size), "sites_in_window": len(sites),
                "sites_evaluated": len(evaluate), "requests": client.requests}
+    evalmask = np.uint64(0)
+    for k, _, _ in evaluate:
+        evalmask |= np.uint64(1 << k)
     edge50 = changes(np.where(land50, s50, np.uint64(0)))
     for B in BANDS_M:
         band50 = dilate(edge50, B // 50)
@@ -185,7 +188,9 @@ def main() -> None:
             "read_pct": round(100 * seen2.mean(), 1),
             "expanded_km2": round(expanded / 1e6, 3),
             "rounds": rounds,
-            "cells_differing_from_full_1m": int((labels != ref).sum()),
+            # differences in the bits of evaluated sites (others run off the window)
+            "cells_differing_from_full_1m": int((((labels ^ ref) & evalmask) != 0).sum()),
+            "cells_differing_any_site": int((labels != ref).sum()),
             "tiles_1km_read": tiles_touched(seen2, 1000), "tiles_1km_total": (nr1 // 1000) * (nc1 // 1000),
             "tiles_250m_read": tiles_touched(seen2, 250), "tiles_250m_total": (nr1 // 250) * (nc1 // 250),
             "band_km2_shared": round(n_band / 1e6, 2),

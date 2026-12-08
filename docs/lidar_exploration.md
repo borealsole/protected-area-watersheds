@@ -141,3 +141,99 @@ python scripts/compare_lidar.py work --max-requests 8
 
 Results and the comparison polygons are written to `work/lidar/`, which is
 git-ignored. They must not be committed.
+
+## Prototype: shared units and 1 m bands
+
+[`lidar_bands.py`](../src/protected_area_watersheds/lidar_bands.py) and
+[`scripts/prototype_bands.py`](../scripts/prototype_bands.py) implement the
+"50 m interiors, 1 m edges" idea with drainage units shared between sites.
+
+**Shared units.** At 50 m, every cell is labelled with the *signature* of its
+flow path: the set of protected sites it passes through, stored as a 64-bit
+mask. Cells with equal signatures form a drainage unit. A site's watershed is
+the union of the units whose signature includes it. So nested sites (Ramsar,
+SPA and SSSI over the same moss) and neighbouring sites share both units and
+divides, and every divide is refined once for all of them.
+
+**Bands.** Only the 1 m cells within a band either side of a divide between
+units are relabelled from 1 m flow directions. Each band cell follows its
+1 m path until it leaves the band. It then takes the 50 m signature of the
+cell it reaches, plus any sites it passed at 1 m.
+
+**Leak check.** Water can change unit only by crossing a band. So a cell
+just outside the band whose 1 m flow enters a band cell with a different
+signature shows that the 50 m interior there drains elsewhere. Typical causes
+are a stream that passes beside a site at 1 m, or a road diverting flow. The
+1 m area upstream of such a cell is added to the refined area, and the
+labelling repeats until nothing leaks. On a synthetic grid
+(`test_band_refinement_reproduces_full_fine_labelling`) the result is
+identical to a full fine-grid labelling.
+
+### Test window: Leighton Moss and Silverdale, Lancashire
+
+The window is 10 × 8 km and holds 27 sites (after dissolving) in limestone
+hills, mosses and saltmarsh edges. 19 of them have watersheds wholly inside
+it, including the Leighton Moss Ramsar site, SPA and SSSI. The whole window
+was fetched at 1 m in **2 requests**, so the band method could be checked
+against a full 1 m labelling. The band method itself used only the 1 m cells
+recorded as read.
+
+| Band either side of divides | 100 m | 250 m |
+|---|---|---|
+| Band, as % of window | 30% | 47% |
+| 1 m data actually read (band, its rim, leak expansions) | 33% | 48% |
+| Leak expansions | 2.4 km², 8 rounds | 0.65 km², 9 rounds |
+| Cells differing from full 1 m, for the 19 sites | **0** | **0** |
+| Band area, shared units | 24 km² | 37 km² |
+| Band area if each site were refined separately | 44 km² | 83 km² |
+| 250 m tiles touched (of 1,280) | 622 | 738 |
+| 1 km tiles touched (of 80) | 58 | 60 |
+| Labelling time | 7 s | 10 s |
+
+* **The band method is exact.** All 19 watersheds match the full 1 m result
+  cell for cell. A narrower band reads less data but needs more leak
+  expansion. At 100 m, expansions added 2.4 km², about 3% of the window.
+* **Sharing halves the work** here: 24 km² of band instead of 44 km² at 100 m,
+  and 37 km² instead of 83 km² at 250 m. The 49 units serve all 27 sites.
+  Across all of England the published watersheds have about 8× more boundary
+  than there are distinct divides, so the saving grows with site density and
+  nesting.
+* **Data saving depends on how densely the land is divided.** This window is
+  one of the most site-dense in England: 27 sites in 80 km², so a third of it
+  lies near some divide. Across England, a 100 m band covers about 8% of the
+  land. The saving also depends on fetch granularity. With 1 km tiles, most
+  tiles still contain some band (58 of 80). With 250 m tiles, under half do.
+  Against the EA server this is the trade-off noted above: fewer pixels, but
+  many more requests.
+
+What 1 m changed for these sites:
+
+| Site | 50 m km² | 1 m km² |
+|---|---|---|
+| Leighton Moss (Ramsar, SPA, SSSI) | 9.77 | 9.84 |
+| Hawes Water SSSI | 9.35 | 10.44 |
+| Coldwell Farm Pasture SSSI | 6.91 | 8.31 |
+| Hale Moss Caves SSSI | 3.21 | 3.31 |
+| Arnside Knott SSSI | 1.76 | 1.71 |
+| Gait Barrows SSSI | 1.39 | 1.35 |
+| Far Arnside SSSI | 0.28 | 0.03 |
+| Jack Scout SSSI | 0.34 | 0.27 |
+
+Large watersheds change by under 1%, as expected. On the low, karstic ground
+around Hawes Water and Coldwell Farm, 1 m adds 12–20%. Small coastal sites can
+change by a large factor: Far Arnside's 50 m watershed includes land that, at
+1 m, runs past the site to the shore. (Limestone here also drains
+underground, which neither resolution represents.)
+
+### Towards production
+
+* Process England in windows with overlapping margins. Signatures need ≤ 64
+  sites per window, or a table of site sets instead of a bitmask.
+* Cache signatures and band labels per window, keyed by the 50 m model
+  version and the site list. Adding a site changes only the units its seeds
+  split, so only their divides need refining.
+* Fetch 1 m data only for the band, its one-cell rim and leak expansions.
+  This suits tiled local data (the OGL LIDAR Composite DTM) far better than
+  the request-limited EA service.
+* Treat a site's own boundary and low-relief divides as the first priority,
+  since that is where the differences above arise.
