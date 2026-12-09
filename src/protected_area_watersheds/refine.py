@@ -877,8 +877,12 @@ def _margin_mask(key, p50_geom, geom) -> np.ndarray:
 
 
 def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
-           max_cached: int = 400, passes: int = STITCH_PASSES) -> None:
-    """Run stitching passes until no seam is left (resumable)."""
+           max_cached: int = 400, passes: int = STITCH_PASSES, redo=()) -> None:
+    """Run stitching passes until no seam is left (resumable).
+
+    ``redo`` lists further windows to reprocess in the first pass, for example
+    after a rule change.
+    """
     workdir, outdir = Path(workdir), Path(outdir)
     rdir = workdir / "refine"
     b50 = base50_dir(workdir, outdir)
@@ -904,6 +908,9 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
                         todo.setdefault(key, {})[i] = m
             log.info("stitch pass %d: seams for %d sites in %d windows; %d windows with new margins",
                      k, len({i for v in seams.values() for i in v}), len(seams), len(todo))
+            if k == 1:
+                for key in redo:
+                    todo.setdefault(tuple(key), {})
             if not todo:
                 break
             for key, v in todo.items():
