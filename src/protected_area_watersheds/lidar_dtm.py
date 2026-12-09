@@ -228,128 +228,154 @@ def _heap_pop(hk, hv, hn):
 
 
 @njit(cache=True)
-def breach_pits(z, nrows, ncols, max_dist, max_depth, eps):
-    """Least-cost breaching of pits (Lindsay 2016, simplified and bounded).
-
-    For each pit (a valid cell with no lower valid neighbour, away from the
-    edge and no-data), a Dijkstra search over a box of radius ``max_dist``
-    minimises the summed cut ``max(0, z - (z_pit - eps*steps))`` to the first
-    cell lower than the pit (or an outlet).  If the deepest cut needed is at
-    most ``max_depth``, the path is lowered to descend from the pit.  Returns
-    ``(n_pits, n_breached)``.
-    """
-    w = 2 * max_dist + 1
-    m = w * w
-    cost = np.full(m, np.inf)
-    prev = np.full(m, -1, np.int64)
-    seen = np.zeros(m, np.uint8)
-    touched = np.empty(m, np.int64)
-    hk = np.empty(8 * m, np.float64)
-    hv = np.empty(8 * m, np.int64)
-    n_pits = 0
-    n_breached = 0
-    for p in range(nrows * ncols):
-        zp = z[p]
-        if np.isnan(zp):
+def depression_pits(z, filled, nrows, ncols, min_depth):
+    """Lowest cell of every depression (cells raised by filling) at least ``min_depth`` deep."""
+    n = z.size
+    lab = np.zeros(n, np.uint8)
+    queue = np.empty(n, np.int32)
+    pits = np.empty(1024, np.int64)
+    k = 0
+    for s in range(n):
+        if lab[s] or not filled[s] - z[s] > 1e-4:
             continue
+        lab[s] = 1
+        queue[0] = s
+        head, count = 0, 1
+        low = s
+        top = filled[s]
+        while head < count:
+            i = queue[head]
+            head += 1
+            if z[i] < z[low]:
+                low = i
+            r = i // ncols
+            c = i - r * ncols
+            for d in range(8):
+                rr = r + DROW[d]
+                cc = c + DCOL[d]
+                if rr < 0 or cc < 0 or rr >= nrows or cc >= ncols:
+                    continue
+                j = rr * ncols + cc
+                if lab[j] == 0 and filled[j] - z[j] > 1e-4:
+                    lab[j] = 1
+                    queue[count] = j
+                    count += 1
+        if top - z[low] >= min_depth:
+            if k == pits.size:
+                bigger = np.empty(2 * k, np.int64)
+                bigger[:k] = pits
+                pits = bigger
+            pits[k] = low
+            k += 1
+    return pits[:k]
+
+
+@njit(cache=True)
+def breach_pits(z, nrows, ncols, pits, max_dist, max_depth, eps, max_visit=250_000):
+    """Least-cost breaching of ``pits`` (after Lindsay 2016, bounded).
+
+    From each pit, a Dijkstra search minimises the summed cut
+    ``max(0, z - z_pit)`` to the first cell lower than the pit (or an outlet:
+    no-data, i.e. below -1e29, or the window edge).  The search may cross the
+    depression floor freely but never enters cells more than ``max_depth``
+    above the pit, and visits at most ``max_visit`` cells.  If the path cuts
+    through at most ``max_dist`` cells above the pit, it is lowered to descend
+    steadily from the pit.  Returns the number of pits breached.
+    """
+    n = z.size
+    cost = np.full(n, np.inf)
+    prev = np.full(n, -1, np.int64)
+    seen = np.zeros(n, np.uint8)
+    touched = np.empty(max_visit * 8 + 16, np.int64)
+    hk = np.empty(max_visit * 8 + 16, np.float64)
+    hv = np.empty(max_visit * 8 + 16, np.int64)
+    n_breached = 0
+    for p in pits:
+        zp = z[p]
         pr = p // ncols
         pc = p - pr * ncols
         if pr == 0 or pc == 0 or pr == nrows - 1 or pc == ncols - 1:
             continue
-        pit = True
+        drains = False
         for k in range(8):
-            zj = z[(pr + DROW[k]) * ncols + pc + DCOL[k]]
-            if np.isnan(zj) or zj < zp:
-                pit = False
+            if z[(pr + DROW[k]) * ncols + pc + DCOL[k]] < zp:
+                drains = True  # already opened by an earlier breach
                 break
-        if not pit:
+        if drains:
             continue
-        n_pits += 1
-        # Dijkstra in the local box (local index = (r - pr + max_dist) * w + (c - pc + max_dist))
         nt = 0
         hn = 0
-        start = max_dist * w + max_dist
-        cost[start] = 0.0
-        touched[nt] = start
+        cost[p] = 0.0
+        touched[nt] = p
         nt += 1
-        hn = _heap_push(hk, hv, hn, 0.0, start)
+        hn = _heap_push(hk, hv, hn, 0.0, p)
         target = -1
-        while hn > 0:
-            cst, li, hn = _heap_pop(hk, hv, hn)
-            if seen[li]:
+        visits = 0
+        while hn > 0 and visits < max_visit:
+            cst, i, hn = _heap_pop(hk, hv, hn)
+            if seen[i]:
                 continue
-            seen[li] = 1
-            lr = li // w
-            lc = li - lr * w
-            r = pr + lr - max_dist
-            c = pc + lc - max_dist
-            gi = r * ncols + c
-            if li != start:
-                zi = z[gi]
-                if np.isnan(zi) or zi < zp or r == 0 or c == 0 or r == nrows - 1 or c == ncols - 1:
-                    target = li
-                    break
+            seen[i] = 1
+            visits += 1
+            r = i // ncols
+            c = i - r * ncols
+            if i != p and (z[i] < zp or r == 0 or c == 0 or r == nrows - 1 or c == ncols - 1):
+                target = i
+                break
             for k in range(8):
                 rr = r + DROW[k]
                 cc = c + DCOL[k]
-                nlr = lr + DROW[k]
-                nlc = lc + DCOL[k]
-                if nlr < 0 or nlc < 0 or nlr >= w or nlc >= w:
-                    continue
                 if rr < 0 or cc < 0 or rr >= nrows or cc >= ncols:
                     continue
-                nl = nlr * w + nlc
-                if seen[nl]:
+                j = rr * ncols + cc
+                if seen[j]:
                     continue
-                zj = z[rr * ncols + cc]
-                step = 0.0 if np.isnan(zj) else max(0.0, zj - zp)
-                nc = cst + step + 1e-6
-                if nc < cost[nl]:
-                    if cost[nl] == np.inf:
-                        touched[nt] = nl
+                zj = z[j]
+                if zj - zp > max_depth:
+                    continue
+                nc = cst + max(0.0, zj - zp) + 1e-6
+                if nc < cost[j]:
+                    if cost[j] == np.inf and nt < touched.size:
+                        touched[nt] = j
                         nt += 1
-                    cost[nl] = nc
-                    prev[nl] = li
-                    hn = _heap_push(hk, hv, hn, nc, nl)
+                    cost[j] = nc
+                    prev[j] = i
+                    if hn < hk.size:
+                        hn = _heap_push(hk, hv, hn, nc, j)
         if target >= 0:
-            # deepest cut along the path
-            deepest = 0.0
-            li = prev[target]
+            cut = 0
             steps = 0
-            while li != start and li >= 0:
-                lr = li // w
-                lc = li - lr * w
-                zi = z[(pr + lr - max_dist) * ncols + pc + lc - max_dist]
-                if zi - zp > deepest:
-                    deepest = zi - zp
+            i = prev[target]
+            while i != p and i >= 0:
+                if z[i] > zp:
+                    cut += 1
                 steps += 1
-                li = prev[li]
-            if deepest <= max_depth:
-                # lower the path to descend steadily from the pit to the target
-                li = prev[target]
+                i = prev[i]
+            if cut <= max_dist:
+                i = prev[target]
                 k = steps
-                while li != start and li >= 0:
-                    lr = li // w
-                    lc = li - lr * w
-                    gi = (pr + lr - max_dist) * ncols + pc + lc - max_dist
+                while i != p and i >= 0:
                     zt = zp - eps * k
-                    if z[gi] > zt:
-                        z[gi] = zt
+                    if z[i] > zt:
+                        z[i] = zt
                     k -= 1
-                    li = prev[li]
+                    i = prev[i]
                 n_breached += 1
         for t in range(nt):
             cost[touched[t]] = np.inf
             prev[touched[t]] = -1
             seen[touched[t]] = 0
-    return n_pits, n_breached
+    return n_breached
 
 
 def condition(z: np.ndarray, river_mask: np.ndarray | None = None, burn_depth: float = 5.0,
-              breach: bool = True, max_dist: int = 50, max_depth: float = 5.0) -> tuple[np.ndarray, dict]:
+              breach: bool = True, max_dist: int = 30, max_depth: float = 3.0,
+              min_depth: float = 0.05) -> tuple[np.ndarray, dict]:
     """Hydrologically condition a 1 m DTM window and return (D8 directions, stats).
 
-    ``z`` is modified in place.
+    ``z`` is modified in place.  Breaching starts from the lowest cell of
+    every depression at least ``min_depth`` deep; shallower ones (mostly
+    survey noise) are left to the fill.
     """
     nrows, ncols = z.shape
     zf = z.reshape(-1)
@@ -360,14 +386,20 @@ def condition(z: np.ndarray, river_mask: np.ndarray | None = None, burn_depth: f
         sel = river_mask.reshape(-1) & np.isfinite(zf)
         zf[sel] -= np.float32(burn_depth)
         stats["burned_cells"] = int(sel.sum())
-    if breach:
-        n_pits, n_breached = breach_pits(zf, nrows, ncols, max_dist, max_depth, 1e-4)
-        stats.update(pits=int(n_pits), breached=int(n_breached))
     valid = np.isfinite(zf)
     zf[~valid] = np.float32(-1e30)
+    if breach:
+        filled = zf.copy()
+        priority_flood_d8(filled, valid, nrows, ncols)
+        pits = depression_pits(zf, filled, nrows, ncols, min_depth)
+        del filled
+        pits = pits[np.argsort(zf[pits], kind="stable")]
+        stats["depressions"] = int(pits.size)
+        stats["breached"] = int(breach_pits(zf, nrows, ncols, pits, max_dist, max_depth, 1e-4))
     before = zf.copy()
     dirs = priority_flood_d8(zf, valid, nrows, ncols)
     stats["filled_cells"] = int((zf > before).sum())
+    del before
     steepest_descent(zf, dirs, nrows, ncols, 1.0)
     zf[~valid] = np.nan
     stats["seconds"] = round(time.time() - t, 1)

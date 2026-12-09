@@ -350,8 +350,13 @@ def test_dtm_breaching_cuts_thin_embankment_instead_of_distant_spill():
     z[10, 0] = 1.0
     dirs_fill, _ = condition(z.copy(), breach=False)
     dirs_breach, stats = condition(z.copy(), breach=True, max_dist=10, max_depth=3.0)
-    up = _upstream(dirs_breach, [10 * 41 + 30])  # a cell east of the embankment
-    up_fill = _upstream(dirs_fill, [10 * 41 + 30])
-    assert 10 * 41 + 20 in up  # the hollow drains east through the embankment
-    assert 10 * 41 + 20 not in up_fill  # filling alone sends it west over the sill
-    assert stats["breached"] >= 1
+
+    def exit_col(dirs, r, c):  # follow the flow path from (r, c) to its outlet
+        while dirs[r, c] < 8:
+            d = dirs[r, c]
+            r, c = r + h.DROW[d], c + h.DCOL[d]
+        return c
+
+    assert exit_col(dirs_breach, 10, 20) == 40  # the hollow drains east through the embankment
+    assert exit_col(dirs_fill, 10, 20) == 0  # filling alone sends it west over the sill
+    assert stats["breached"] == 1
