@@ -411,18 +411,25 @@ def breach_pits(z, nrows, ncols, pits, max_dist, max_depth, eps, max_visit=250_0
 
 def condition(z: np.ndarray, river_mask: np.ndarray | None = None, burn_depth: float = 5.0,
               breach: bool = True, max_dist: int = 30, max_depth: float = 3.0,
-              min_depth: float = 0.05, sea_level: float | None = None) -> tuple[np.ndarray, dict]:
+              min_depth: float = 0.05, sea_level: float | None = None,
+              sea_mask: np.ndarray | None = None) -> tuple[np.ndarray, dict]:
     """Hydrologically condition a 1 m DTM window and return (D8 directions, stats).
 
     ``z`` is modified in place.  Breaching starts from the lowest cell of
     every depression at least ``min_depth`` deep; shallower ones (mostly
-    survey noise) are left to the fill.
+    survey noise) are left to the fill.  Cells in ``sea_mask`` (bool, same
+    shape) are treated as open sea (no data, so neighbouring land drains
+    into them), after enclosed no-data holes elsewhere have been filled.
     """
     nrows, ncols = z.shape
     zf = z.reshape(-1)
     stats = {}
     t = time.time()
     stats["nodata_filled_cells"] = int(fill_enclosed_nodata(zf, nrows, ncols))
+    if sea_mask is not None:
+        sm = sea_mask.reshape(-1)
+        zf[sm] = np.nan
+        stats["sea_cells"] = int(sm.sum())
     if sea_level is not None:
         stats["sea_cells"] = int(mask_open_sea(zf, nrows, ncols, np.float32(sea_level)))
     if river_mask is not None:

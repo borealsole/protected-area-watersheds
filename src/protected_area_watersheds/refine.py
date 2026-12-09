@@ -1,0 +1,765 @@
+"""Refine the 50 m watersheds at 1 m with the EA LIDAR Composite DTM (OGL).
+
+The 50 m run (``pipeline.run``) decides *which* land drains to each site,
+including the estuary, coastal and marine rules.  This stage redraws the
+boundaries of those watersheds at 1 m, using the 1 m DTM only where a
+boundary is, and shares the work between sites ("shared units"):
+
+1. **Prepare.**  Each published 50 m watershed is rasterised back onto the
+   50 m grid.  England is cut into the 5 km tiles of the DTM; a tile is
+   processed only if some watershed is partly in and partly out of the tile
+   (with a 500 m margin).  For each such *window* the 50 m membership of each
+   of those sites is stored as one bit of a 64-bit label: cells with the same
+   label form a shared unit.
+
+2. **Process each window** (in parallel, while tiles are downloaded one at a
+   time and deleted when no longer needed):
+
+   * the 1 m DTM of the window, with open sea masked (50 m sea cells whose
+     ground is at most ``SEA_LEVEL`` m OD);
+   * culverts opened (OpenStreetMap culverted waterways and waterways under
+     road and rail bridges, lowered to their lower end; EA River Obstacles
+     culverts, a 15 m pass to the lowest ground), OS Open Rivers burned 5 m;
+   * depressions breached, then filled (Priority-Flood), D8 directions;
+   * band refinement (:mod:`.lidar_bands`): cells within ``BAND_M`` of a
+     change in 50 m label are relabelled by following their 1 m flow path
+     until it leaves the band, OR-ing in the sites the path crosses; inactive
+     cells draining into a changed label are added until consistent;
+   * the labels of the 5 km core are polygonised by unit, and each site's
+     part of the core is written out.
+
+3. **Assemble.**  Each site's watershed is its 50 m watershed outside the
+   processed cores, plus its 1 m parts inside them, plus the site polygon.
+
+Where the DTM has no data (Wales, Scotland, survey gaps) the 50 m answer is
+kept.  Nothing here needs the private EA flow grid.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import pickle
+import shutil
+import threading
+import time
+import zipfile
+from collections import deque
+from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from multiprocessing import get_context
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pyogrio
+import rasterio
+import requests
+import shapely
+import shapely.geometry
+from numba import njit
+from pyproj import Transformer
+from rasterio import features
+from rasterio.transform import from_origin
+
+from . import culverts
+from .hydrology import NODATA
+from .lidar_bands import refine as band_refine
+from .lidar_dtm import PRODUCT, RESOLUTION, SEARCH_URL, YEAR, condition
+
+log = logging.getLogger(__name__)
+
+TILE = 5000  # m, DTM tile
+MARGIN = 500  # m, read around each tile
+CELL = 50  # m, coarse grid
+GRID_N = 14000  # coarse rows/cols (700 km)
+BAND_M = 100  # m, band around 50 m label changes
+SEA_LEVEL = 4.0  # m OD: 50 m sea cells at or below this are sea at 1 m
+BURN_DEPTH = 5.0  # m, OS Open Rivers
+EDGE_RIVER_M = 10.0  # m: river cells this close to a site's edge do not seed it
+LAYERS = ("spa", "sac", "ramsar", "sssi")
+WIN = (TILE + 2 * MARGIN) // CELL  # 120 coarse cells
+F = CELL  # 1 m cells per coarse cell
+
+
+# --- tiles -----------------------------------------------------------------
+
+def _letters_origin(a: str, b: str) -> tuple[int, int]:
+    def idx(ch):
+        i = ord(ch) - 65
+        return i - 1 if i > 7 else i  # no I
+
+    i1, i2 = idx(a), idx(b)
+    e = ((i1 - 2) % 5) * 5 + (i2 % 5)
+    n = (19 - (i1 // 5) * 5) - (i2 // 5)
+    return e * 100000, n * 100000
+
+
+def tile_origin(tile_id: str) -> tuple[int, int]:
+    """South-west corner (BNG m) of a 5 km tile id such as ``SD4570``."""
+    x, y = _letters_origin(tile_id[0], tile_id[1])
+    return x + int(tile_id[2:4]) * 1000, y + int(tile_id[4:6]) * 1000
+
+
+def tile_key(x: int, y: int) -> tuple[int, int]:
+    return x // TILE, y // TILE
+
+
+class TileNotReady(Exception):
+    """The service is still preparing the tile (HTTP 404); try again later."""
+
+
+class Downloads:
+    """Polite, sequential access to the EA survey tile service (cached)."""
+
+    def __init__(self, cache_dir: Path, pause: float = 2.0):
+        self.dir = Path(cache_dir)
+        self.dir.mkdir(parents=True, exist_ok=True)
+        self.pause = pause
+        self._last = 0.0
+        self._s = requests.Session()
+        self._s.headers["User-Agent"] = "protected-area-watersheds (research; sequential downloads)"
+
+    def _request(self, method, url, **kw):
+        for attempt in range(8):
+            wait_s = self._last + self.pause - time.monotonic()
+            if wait_s > 0:
+                time.sleep(wait_s)
+            self._last = time.monotonic()
+            try:
+                r = self._s.request(method, url, timeout=900, **kw)
+            except requests.RequestException as e:
+                log.warning("%s failed (%s); backing off", url, e.__class__.__name__)
+                time.sleep(60 * (attempt + 1))
+                continue
+            if r.status_code == 200:
+                return r
+            if r.status_code == 404 and method == "GET":
+                raise TileNotReady(url)
+            if r.status_code in (404, 429) or r.status_code >= 500:
+                log.warning("HTTP %s for %s; backing off", r.status_code, url)
+                time.sleep(120 * (attempt + 1))
+                continue
+            r.raise_for_status()
+        raise RuntimeError(f"could not fetch {url}")
+
+    def index(self, squares) -> dict[tuple[int, int], str]:
+        """Tile key -> download URI for the 50 km squares (x0, y0) given."""
+        t = Transformer.from_crs(27700, 4326, always_xy=True)
+        out = {}
+        for x0, y0 in squares:
+            cache = self.dir / f"search_{x0}_{y0}.json"
+            if not cache.exists():
+                x1, y1 = x0 + 50000, y0 + 50000
+                ring = [list(t.transform(x, y)) for x, y in
+                        ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]
+                r = self._request("POST", SEARCH_URL, json={"type": "Polygon", "coordinates": [ring]},
+                                  headers={"Content-Type": "application/geo+json"})
+                cache.write_text(r.text)
+            for res in json.loads(cache.read_text()).get("results", []):
+                if (res["product"]["id"], res["year"]["id"], res["resolution"]["id"]) != (PRODUCT, YEAR, RESOLUTION):
+                    continue
+                out[tile_key(*tile_origin(res["tile"]["id"]))] = res["uri"]
+        return out
+
+    def path(self, key) -> Path:
+        return self.dir / f"{key[0]}_{key[1]}.zip"
+
+    def fetch(self, key, uri) -> Path:
+        dest = self.path(key)
+        if not dest.exists():
+            r = self._request("GET", uri)
+            tmp = dest.with_suffix(".part")
+            tmp.write_bytes(r.content)
+            tmp.rename(dest)
+        return dest
+
+
+def read_dtm(zips: list[Path], bbox) -> np.ndarray:
+    """float32 elevations of ``bbox`` (BNG m, 1 m cells) from tile zips; NaN where none."""
+    x0, y0, x1, y1 = bbox
+    out = np.full((y1 - y0, x1 - x0), np.nan, np.float32)
+    for z in zips:
+        with zipfile.ZipFile(z) as zf:
+            names = [n for n in zf.namelist() if n.lower().endswith((".tif", ".tiff"))]
+        for name in names:
+            with rasterio.open(f"/vsizip/{z}/{name}") as src:
+                b = src.bounds
+                ix0, iy0 = max(x0, int(round(b.left))), max(y0, int(round(b.bottom)))
+                ix1, iy1 = min(x1, int(round(b.right))), min(y1, int(round(b.top)))
+                if ix0 >= ix1 or iy0 >= iy1:
+                    continue
+                w = rasterio.windows.from_bounds(ix0, iy0, ix1, iy1, src.transform)
+                a = src.read(1, window=w, masked=True).astype(np.float32).filled(np.nan)
+                out[y1 - iy1:y1 - iy0, ix0 - x0:ix1 - x0] = a
+    return out
+
+
+# --- prepare ---------------------------------------------------------------
+
+def _coarse(workdir: Path):
+    d8 = next(workdir.glob("d8_*.npy"))
+    tag = d8.stem.split("_", 1)[1]
+    return (np.load(d8, mmap_mode="r"), np.load(workdir / f"sea_{tag}.npy", mmap_mode="r"))
+
+
+def load_published(outdir: Path) -> gpd.GeoDataFrame:
+    return pd.concat([gpd.read_parquet(outdir / f"{k}_watersheds.parquet").assign(layer=k) for k in LAYERS],
+                     ignore_index=True)
+
+
+def base50_dir(workdir: Path, outdir: Path) -> Path:
+    """A copy of the 50 m layers, kept as the fixed input of the refinement."""
+    d = Path(workdir) / "refine" / "base50"
+    if not d.exists():
+        d.mkdir(parents=True)
+        for k in LAYERS:
+            src = Path(outdir) / f"{k}_watersheds.parquet"
+            md = pq.read_metadata(src).metadata or {}
+            if b"source_dtm_1m" in md:
+                shutil.rmtree(d)
+                raise RuntimeError(f"{src} is already refined; restore the 50 m layers first")
+            shutil.copy2(src, d / src.name)
+    return d
+
+
+def prepare(workdir: Path, outdir: Path, dl: Downloads) -> Path:
+    """Find the windows to refine and the 50 m membership in each."""
+    from .sites import load_sites
+    from .sources import SITE_DATASETS
+
+    rdir = workdir / "refine"
+    rdir.mkdir(exist_ok=True)
+    path = rdir / "windows.pkl"
+    if path.exists():
+        return path
+    t0 = time.time()
+    pub = load_published(outdir)
+    d8, sea = _coarse(workdir)
+    land = (np.asarray(d8) < 8) & (np.asarray(sea) == 0)
+    # site polygons, in the same row order as the published layers
+    polys = []
+    for k in LAYERS:
+        s = load_sites(workdir / "raw" / "sites" / f"{k}.geojson", SITE_DATASETS[k])
+        g = dict(zip(s.site_code, s.geometry))
+        polys += [g[c] for c in pub.site_code[pub.layer == k]]
+    sites = gpd.GeoDataFrame(pub[["layer", "site_code", "site_name"]].copy(),
+                             geometry=polys, crs=27700)
+    sites.to_parquet(rdir / "sites.parquet")
+
+    windows: dict[tuple[int, int], list] = {}
+    for i, geom in enumerate(pub.geometry.values):
+        x0, y0, x1, y1 = geom.bounds
+        tx0, tx1 = int((x0 - MARGIN) // TILE), int((x1 + MARGIN) // TILE)
+        ty0, ty1 = int((y0 - MARGIN) // TILE), int((y1 + MARGIN) // TILE)
+        # coarse region covering all those windows
+        gx0 = max(tx0 * TILE - MARGIN, 0) // CELL
+        gx1 = min((tx1 + 1) * TILE + MARGIN, GRID_N * CELL) // CELL
+        gy0 = max(ty0 * TILE - MARGIN, 0) // CELL
+        gy1 = min((ty1 + 1) * TILE + MARGIN, GRID_N * CELL) // CELL
+        m = features.rasterize([(geom, 1)], out_shape=(gy1 - gy0, gx1 - gx0),
+                               transform=from_origin(gx0 * CELL, gy1 * CELL, CELL, CELL),
+                               dtype=np.uint8).astype(bool)
+        lm = land[GRID_N - gy1:GRID_N - gy0, gx0:gx1]
+        for ty in range(max(ty0, 0), min(ty1, GRID_N * CELL // TILE - 1) + 1):
+            for tx in range(max(tx0, 0), min(tx1, GRID_N * CELL // TILE - 1) + 1):
+                wx0 = (tx * TILE - MARGIN) // CELL
+                wy1 = (ty * TILE + TILE + MARGIN) // CELL
+                sub = np.zeros((WIN, WIN), bool)
+                lsub = np.zeros((WIN, WIN), bool)
+                r0, c0 = gy1 - wy1, wx0 - gx0  # window origin in region coords
+                rr0, rr1 = max(r0, 0), min(r0 + WIN, m.shape[0])
+                cc0, cc1 = max(c0, 0), min(c0 + WIN, m.shape[1])
+                if rr0 >= rr1 or cc0 >= cc1:
+                    continue
+                sub[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = m[rr0:rr1, cc0:cc1]
+                lsub[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = lm[rr0:rr1, cc0:cc1]
+                a, n = int((sub & lsub).sum()), int(lsub.sum())
+                if 0 < a < n:
+                    windows.setdefault((tx, ty), []).append((i, np.packbits(sub)))
+        if i % 500 == 0:
+            log.info("prepare: %d / %d watersheds, %d windows (%.0f s)", i, len(pub), len(windows),
+                     time.time() - t0)
+    squares = sorted({(tx * TILE // 50000 * 50000, ty * TILE // 50000 * 50000) for tx, ty in windows})
+    index = dl.index(squares)
+    have = {k: v for k, v in windows.items() if k in index}
+    log.info("%d windows need refining; %d have DTM tiles (%d 50 km searches)",
+             len(windows), len(have), len(squares))
+    with open(path, "wb") as f:
+        pickle.dump({"windows": windows, "index": index}, f)
+    return path
+
+
+# --- process one window ----------------------------------------------------
+
+def _shifts(a: np.ndarray, fill):
+    p = np.pad(a, 1, constant_values=fill)
+    h, w = a.shape
+    for dr in (-1, 0, 1):
+        for dc in (-1, 0, 1):
+            if dr or dc:
+                yield p[1 + dr:1 + dr + h, 1 + dc:1 + dc + w]
+
+
+def dilate(mask: np.ndarray, iterations: int) -> np.ndarray:
+    """8-connected binary dilation."""
+    out = mask.copy()
+    for _ in range(iterations):
+        grown = out.copy()
+        for s in _shifts(out, False):
+            grown |= s
+        out = grown
+    return out
+
+
+def fill_from_nearest(values: np.ndarray, known: np.ndarray) -> np.ndarray:
+    """Give each unknown cell the value of a nearby known cell (grown 8-connected)."""
+    vals, have = values.copy(), known.copy()
+    while not have.all():
+        nv, nh = vals.copy(), have.copy()
+        for sv, sh in zip(_shifts(vals, 0), _shifts(have, False)):
+            take = ~nh & sh
+            nv[take] = sv[take]
+            nh |= take
+        if (nh == have).all():
+            break
+        vals, have = nv, nh
+    return vals
+
+
+_W: dict = {}
+
+
+def _init(workdir: str, outdir: str):
+    wd = Path(workdir)
+    rdir = wd / "refine"
+    with open(rdir / "windows.pkl", "rb") as f:
+        _W["prep"] = pickle.load(f)
+    _W["sites"] = gpd.read_parquet(rdir / "sites.parquet")
+    _W["d8"], _W["sea"] = _coarse(wd)
+    ex = culverts.england_extracts(rdir)
+    _W["ro"] = gpd.read_parquet(ex["ro_culverts"]).geometry
+    _W["osm"] = gpd.read_parquet(ex["osm_culverts"]).geometry
+    _W["bridge"] = gpd.read_parquet(ex["osm_bridge_waterways"]).geometry
+    _W["rivers_gpkg"] = next(wd.glob("raw/**/oprvrs_gb.gpkg"))
+    _W["rdir"] = rdir
+
+
+def _in_bbox(series: gpd.GeoSeries, bbox):
+    idx = series.sindex.query(shapely.box(*bbox))
+    return series.values[np.sort(idx)]
+
+
+def _raster(geoms, bbox, all_touched=False) -> np.ndarray:
+    x0, y0, x1, y1 = bbox
+    geoms = [g for g in geoms if g is not None and not g.is_empty]
+    if not geoms:
+        return np.zeros((y1 - y0, x1 - x0), bool)
+    return features.rasterize([(g, 1) for g in geoms], out_shape=(y1 - y0, x1 - x0),
+                              transform=from_origin(x0, y1, 1, 1), all_touched=all_touched,
+                              dtype=np.uint8).astype(bool)
+
+
+@njit(cache=True)
+def components(mask):
+    """8-connected components of a 2-D bool array: (labels int32, count)."""
+    h, w = mask.shape
+    lab = np.zeros((h, w), np.int32)
+    stack = np.empty(h * w, np.int64)
+    n = 0
+    for i in range(h):
+        for j in range(w):
+            if not mask[i, j] or lab[i, j]:
+                continue
+            n += 1
+            lab[i, j] = n
+            top = 0
+            stack[top] = i * w + j
+            top += 1
+            while top:
+                top -= 1
+                r = stack[top] // w
+                c = stack[top] - r * w
+                for dr in range(-1, 2):
+                    for dc in range(-1, 2):
+                        rr = r + dr
+                        cc = c + dc
+                        if 0 <= rr < h and 0 <= cc < w and mask[rr, cc] and not lab[rr, cc]:
+                            lab[rr, cc] = n
+                            stack[top] = rr * w + cc
+                            top += 1
+    return lab, n
+
+
+def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray) -> np.ndarray:
+    """1 m cells of a site polygon that seed its watershed (flat window indices).
+
+    A mapped river inside the polygon only near its edge (within
+    ``EDGE_RIVER_M``) may just clip the site.  Such a river stretch seeds the
+    site only if the 50 m model agrees that the land around it drains to the
+    site (``site50``: the site's 50 m membership in the window); otherwise
+    its cells are left out, so the river's own catchment is not added.
+    """
+    x0, y0, x1, y1 = bbox
+    g = shapely.intersection(geom, shapely.box(*bbox).buffer(EDGE_RIVER_M + 2))
+    if g.is_empty:
+        return np.zeros(0, np.int64)
+    gx0, gy0, gx1, gy1 = g.bounds
+    sx0, sy0 = max(int(np.floor(gx0)) - 1, x0), max(int(np.floor(gy0)) - 1, y0)
+    sx1, sy1 = min(int(np.ceil(gx1)) + 1, x1), min(int(np.ceil(gy1)) + 1, y1)
+    if sx0 >= sx1 or sy0 >= sy1:
+        return np.zeros(0, np.int64)
+    sb = (sx0, sy0, sx1, sy1)
+    m = _raster([g], sb)
+    ro, co = y1 - sy1, sx0 - x0  # local origin in window cells
+    riv = rivers[ro:ro + m.shape[0], co:co + m.shape[1]] & m
+    if riv.any():
+        inner = _raster([g.buffer(-EDGE_RIVER_M)], sb)
+        lab, n = components(riv)
+        if n:
+            keep_inner = np.zeros(n + 1, bool)
+            keep_inner[np.unique(lab[inner & riv])] = True
+            # coarse cells outside the polygon near each edge-only stretch
+            poly50 = np.zeros_like(site50)
+            pr, pc = np.nonzero(m)
+            poly50[(pr + ro) // F, (pc + co) // F] = True
+            for k in range(1, n + 1):
+                if keep_inner[k]:
+                    continue
+                rr, cc = np.nonzero(lab == k)
+                cr, cc_ = (rr + ro) // F, (cc + co) // F
+                near = np.zeros_like(site50)
+                near[cr, cc_] = True
+                near = dilate(near, 2) & ~poly50
+                if near.any() and site50[near].mean() >= 0.5:
+                    continue
+                m[rr, cc] = False
+    r, c = np.nonzero(m)
+    return (r + ro) * (x1 - x0) + (c + co)
+
+
+def window_dirs(key, zips: list[str]) -> dict | None:
+    """Read, condition and route the 1 m DTM of a window (core tile plus margin)."""
+    tx, ty = key
+    core = (tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
+    bbox = (core[0] - MARGIN, core[1] - MARGIN, core[2] + MARGIN, core[3] + MARGIN)
+    out = {"core": core, "bbox": bbox, "stats": {}}
+    z = read_dtm([Path(p) for p in zips], bbox)
+    nocov = np.isnan(z)
+    if nocov[MARGIN:-MARGIN, MARGIN:-MARGIN].all():
+        return None
+
+    # coarse (50 m) land for the window
+    r0 = GRID_N - (bbox[3] // CELL)
+    c0 = bbox[0] // CELL
+    land50 = np.zeros((WIN, WIN), bool)
+    rr0, cc0 = max(r0, 0), max(c0, 0)
+    rr1, cc1 = min(r0 + WIN, GRID_N), min(c0 + WIN, GRID_N)
+    land50[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = (
+        (np.asarray(_W["d8"][rr0:rr1, cc0:cc1]) < 8) & (np.asarray(_W["sea"][rr0:rr1, cc0:cc1]) == 0))
+
+    # open sea at 1 m: coarse sea whose ground is low (or unsurveyed)
+    sea1 = _up(~land50) & (nocov | (z <= SEA_LEVEL))
+    nocov &= ~sea1
+
+    # culverts and bridges, then rivers
+    transform = from_origin(bbox[0], bbox[3], 1, 1)
+    lowered = culverts.burn_culverts(z, transform, lines=_in_bbox(_W["osm"], bbox))
+    lowered += culverts.burn_culverts(z, transform, lines=_in_bbox(_W["bridge"], bbox))
+    lowered += culverts.burn_culverts(z, transform, points=_in_bbox(_W["ro"], bbox))
+    out["stats"]["culvert_cells_lowered"] = int(lowered)
+    rv = pyogrio.read_dataframe(_W["rivers_gpkg"], layer="watercourse_link", columns=["form"],
+                                where="form <> 'canal'", bbox=bbox)
+    rivers = _raster(rv.geometry.values, bbox, all_touched=True)
+    dirs, cst = condition(z, rivers, BURN_DEPTH, breach=True, sea_mask=sea1)
+    out["stats"].update({k: v for k, v in cst.items() if k in ("breached", "depressions")})
+    out.update(dirs=dirs.reshape(-1), rivers=rivers, nocov=nocov, land50=land50, z=z)
+    return out
+
+
+def _up(a: np.ndarray) -> np.ndarray:
+    return np.repeat(np.repeat(a, F, axis=0), F, axis=1)
+
+
+def process_window(key, zips: list[str]) -> dict:
+    t0 = time.time()
+    entries = _W["prep"]["windows"][key]
+    stats = {"window": list(key), "sites": len(entries)}
+    w = window_dirs(key, zips)
+    if w is None:
+        stats["skipped"] = "no DTM in core"
+        return _finish(key, stats, [])
+    stats.update(w["stats"])
+    core, bbox, dirs, rivers, nocov, land50 = (w[k] for k in ("core", "bbox", "dirs", "rivers", "nocov", "land50"))
+    del w
+    n1 = TILE + 2 * MARGIN
+    valid = dirs != NODATA
+    up = _up
+    sites = _W["sites"]
+    pieces = []
+    for g0 in range(0, len(entries), 64):
+        group = entries[g0:g0 + 64]
+        base50 = np.zeros((WIN, WIN), np.uint64)
+        for b, (_, packed) in enumerate(group):
+            m = np.unpackbits(packed)[:WIN * WIN].reshape(WIN, WIN).astype(bool)
+            base50[m] |= np.uint64(1 << b)
+        if land50.any():
+            # coarse sea takes the label of the nearest coarse land
+            base50 = np.where(land50, base50, base50 | fill_from_nearest(base50, land50))
+        # band: coarse cells next to a change of label, widened by BAND_M
+        p = np.pad(base50, 1, mode="edge")
+        change = np.zeros((WIN, WIN), bool)
+        for dr in (-1, 0, 1):
+            for dc in (-1, 0, 1):
+                change |= p[1 + dr:1 + dr + WIN, 1 + dc:1 + dc + WIN] != base50
+        band50 = dilate(change, max(1, BAND_M // CELL))
+        active = up(band50).reshape(-1).astype(np.uint8)
+        active[~(dirs < 8)] = 0
+        base = up(base50).reshape(-1)
+        bits = np.zeros(n1 * n1, np.uint64)
+        for b, (i, _) in enumerate(group):
+            site50 = (base50 >> np.uint64(b)) & np.uint64(1) == 1
+            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, site50)
+            if seeds.size:
+                bits[seeds] |= np.uint64(1 << b)
+        labels, _, rounds, expanded = band_refine(dirs, n1, n1, active, base, bits)
+        stats.setdefault("rounds", []).append(int(rounds))
+        stats.setdefault("expanded_cells", []).append(int(expanded))
+        del bits, active
+        labels = np.where(valid, labels, np.where(nocov.reshape(-1), base, np.uint64(0)))
+        del base
+        core_l = labels.reshape(n1, n1)[MARGIN:-MARGIN, MARGIN:-MARGIN]
+        del labels
+        pieces += _polygonise(core_l, core, [i for i, _ in group])
+    stats["seconds"] = round(time.time() - t0, 1)
+    return _finish(key, stats, pieces)
+
+
+def _polygonise(core_l: np.ndarray, core, site_idx: list[int]) -> list:
+    uniq, inv = np.unique(core_l, return_inverse=True)
+    inv = inv.reshape(core_l.shape).astype(np.int32)
+    tr = from_origin(core[0], core[3], 1, 1)
+    by_unit: dict[int, list] = {}
+    for geom, v in features.shapes(inv, mask=core_l != 0, transform=tr, connectivity=4):
+        by_unit.setdefault(int(v), []).append(shapely.geometry.shape(geom))
+    out = []
+    for b, i in enumerate(site_idx):
+        units = [u for u in by_unit if int(uniq[u]) >> b & 1]
+        polys = [g for u in units for g in by_unit[u]]
+        out.append((i, shapely.to_wkb(shapely.union_all(polys) if polys else shapely.Polygon())))
+    return out
+
+
+def _finish(key, stats, pieces) -> dict:
+    rdir = _W["rdir"] / "pieces"
+    rdir.mkdir(exist_ok=True)
+    name = f"{key[0]}_{key[1]}"
+    if pieces:
+        t = pa.table({"site": pa.array([p[0] for p in pieces], pa.int32()),
+                      "wkb": pa.array([p[1] for p in pieces], pa.binary())})
+        pq.write_table(t, rdir / f"{name}.parquet.part", compression="zstd")
+        os.replace(rdir / f"{name}.parquet.part", rdir / f"{name}.parquet")
+    (rdir / f"{name}.json").write_text(json.dumps(stats))
+    return stats
+
+
+# --- scheduler -------------------------------------------------------------
+
+def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
+        max_cached: int = 400, limit: int | None = None, only=None) -> None:
+    """Refine every window (resumable: finished windows are skipped)."""
+    workdir, outdir = Path(workdir), Path(outdir)
+    dl = Downloads(workdir / "refine" / "tiles", pause=pause)
+    culverts.england_extracts(workdir / "refine")
+    prep_path = prepare(workdir, base50_dir(workdir, outdir), dl)
+    with open(prep_path, "rb") as f:
+        prep = pickle.load(f)
+    index = prep["index"]
+    done_dir = workdir / "refine" / "pieces"
+    done_dir.mkdir(parents=True, exist_ok=True)
+    keys = [k for k in prep["windows"] if k in index]
+    if only is not None:
+        keys = [k for k in keys if k in set(only)]
+    keys.sort(key=lambda k: (k[1], k[0]))
+    keys = [k for k in keys if not (done_dir / f"{k[0]}_{k[1]}.json").exists()]
+    if limit:
+        keys = keys[:limit]
+    wanted = set(prep["windows"]) & set(index)
+    need = {}
+    for k in keys:
+        need[k] = [k] + [(k[0] + dx, k[1] + dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
+                         if (dx or dy) and (k[0] + dx, k[1] + dy) in wanted]
+    order, first = [], {}
+    for pos, k in enumerate(keys):
+        for t in need[k]:
+            if t not in first:
+                first[t] = pos
+                order.append(t)
+    refs = {t: 0 for t in order}
+    for k in keys:
+        for t in need[k]:
+            refs[t] += 1
+    log.info("%d windows to process, %d tiles to fetch (%d cached)", len(keys), len(order),
+             sum(dl.path(t).exists() for t in order))
+
+    state = {"head": 0, "stop": False, "failed": set()}
+    ready: set = set()
+    lock = threading.Lock()
+
+    def downloader():
+        queue = deque(order)
+        later: list = []  # (time, tile, attempts) of tiles not ready yet
+        attempts: dict = {}
+        while (queue or later) and not state["stop"]:
+            now = time.monotonic()
+            due = [x for x in later if x[0] <= now]
+            if due:
+                later.remove(due[0])
+                t = due[0][1]
+            elif queue:
+                t = queue.popleft()
+            else:
+                time.sleep(5)
+                continue
+            while not state["stop"]:
+                with lock:
+                    cached = sum(1 for x in os.scandir(dl.dir) if x.name.endswith(".zip"))
+                    head = state["head"]
+                if cached < max_cached or first[t] <= head + 2 * workers or t in attempts:
+                    break
+                time.sleep(2)
+            try:
+                dl.fetch(t, index[t])
+                with lock:
+                    ready.add(t)
+            except TileNotReady:
+                attempts[t] = attempts.get(t, 0) + 1
+                if attempts[t] <= 12:
+                    log.info("tile %s not ready yet (attempt %d); retrying later", t, attempts[t])
+                    later.append((time.monotonic() + 150, t, attempts[t]))
+                else:
+                    log.error("tile %s never became available", t)
+                    with lock:
+                        state["failed"].add(t)
+            except Exception as e:  # noqa: BLE001
+                log.error("tile %s failed: %s", t, e)
+                with lock:
+                    state["failed"].add(t)
+
+    th = threading.Thread(target=downloader, daemon=True)
+    th.start()
+    pending = deque(keys)
+    inflight = {}
+    n_done = 0
+    t0 = time.time()
+    # forkserver: the downloader thread is running, so do not fork this process
+    ctx = get_context("forkserver")
+    with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init,
+                             initargs=(str(workdir), str(outdir)), max_tasks_per_child=25) as pool:
+        while pending or inflight:
+            if len(inflight) < workers + 1 and pending:
+                with lock:
+                    look = list(pending)[:8 * workers]
+                    for k in look:
+                        if len(inflight) >= workers + 1:
+                            break
+                        tiles = need[k]
+                        if any(t not in ready and t not in state["failed"] for t in tiles):
+                            continue
+                        pending.remove(k)
+                        if k in state["failed"]:
+                            continue
+                        zips = [str(dl.path(t)) for t in tiles if t in ready]
+                        inflight[pool.submit(process_window, k, zips)] = k
+                    state["head"] = len(keys) - len(pending)
+            if not inflight:
+                time.sleep(2)
+                continue
+            fin, _ = wait(list(inflight), timeout=10, return_when=FIRST_COMPLETED)
+            for fut in fin:
+                k = inflight.pop(fut)
+                try:
+                    st = fut.result()
+                    n_done += 1
+                    if n_done % 10 == 0 or st.get("skipped"):
+                        el = time.time() - t0
+                        log.info("%d / %d windows (last %s: %s s, %d sites%s); %.1f h elapsed, ~%.1f h left",
+                                 n_done, len(keys), k, st.get("seconds"), st["sites"],
+                                 f", {st['skipped']}" if st.get("skipped") else "",
+                                 el / 3600, el / n_done * (len(keys) - n_done) / 3600)
+                except Exception as e:
+                    log.exception("window %s failed", k)
+                for t in need[k]:
+                    refs[t] -= 1
+                    if refs[t] == 0:
+                        dl.path(t).unlink(missing_ok=True)
+    state["stop"] = True
+    log.info("refinement finished: %d windows in %.1f h", n_done, (time.time() - t0) / 3600)
+
+
+# --- assemble --------------------------------------------------------------
+
+def assemble(workdir: Path, outdir: Path) -> gpd.GeoDataFrame:
+    """Combine the 50 m watersheds with the 1 m pieces (unsimplified)."""
+    rdir = Path(workdir) / "refine"
+    pub = load_published(Path(outdir))
+    sites = gpd.read_parquet(rdir / "sites.parquet")
+    pdir = rdir / "pieces"
+    files = sorted(pdir.glob("*.parquet"))
+    tab = pa.concat_tables([
+        pq.read_table(f).append_column("window", pa.array([f.stem] * pq.read_metadata(f).num_rows))
+        for f in files])
+    df = tab.to_pandas()
+    log.info("%d pieces from %d windows", len(df), len(files))
+    geoms, refined = [], []
+    by_site = df.groupby("site")
+    for i, p50 in enumerate(pub.geometry.values):
+        if i not in by_site.groups:
+            geoms.append(p50)
+            refined.append(0)
+            continue
+        part = by_site.get_group(i)
+        cores = []
+        for w in part.window:
+            tx, ty = map(int, w.split("_"))
+            cores.append(shapely.box(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE))
+        cores = shapely.union_all(cores)
+        pieces = [g for g in shapely.from_wkb(part.wkb.values) if not g.is_empty]
+        g = shapely.union_all([shapely.difference(p50, cores), *pieces, sites.geometry.values[i]])
+        geoms.append(shapely.make_valid(g))
+        refined.append(len(part))
+        if i % 250 == 0:
+            log.info("assembled %d / %d", i, len(pub))
+    out = pub.copy()
+    out["refined_windows"] = refined
+    return out.set_geometry(gpd.GeoSeries(geoms, crs=27700))
+
+
+def main(argv=None) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
+                                 description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
+    ap.add_argument("command", choices=["run", "assemble"])
+    ap.add_argument("--workdir", type=Path, default=Path("work"))
+    ap.add_argument("--outdir", type=Path, default=Path("outputs"))
+    ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--pause", type=float, default=2.0, help="seconds between tile downloads")
+    ap.add_argument("--max-cached", type=int, default=400, help="tiles kept on disk at once")
+    ap.add_argument("--limit", type=int, help="process at most this many windows")
+    ap.add_argument("--windows", nargs="*", help="only these windows, as TX_TY")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if a.command == "run":
+        only = [tuple(map(int, w.split("_"))) for w in a.windows] if a.windows else None
+        run(a.workdir, a.outdir, a.workers, a.pause, a.max_cached, a.limit, only)
+    else:
+        from .publish import write_refined
+        write_refined(a.workdir, a.outdir)
+
+
+if __name__ == "__main__":
+    main()

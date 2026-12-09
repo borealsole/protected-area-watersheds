@@ -52,14 +52,17 @@
             <tbody id="dl-rows"></tbody>
           </table>
           <p>Columns are described in the <a href="https://github.com/borealsole/protected-area-watersheds#outputs">README</a>.
-          Use is under the Open Government Licence with the attribution below; see the
+          Use is under the Open Government Licence with the attribution below (the watersheds also carry
+          the OpenStreetMap ODbL notice); see the
           <a href="downloads/LICENCE.md">licence notes</a>.</p>
         </details>
         <details>
           <summary>About and licence</summary>
           <p>Each watershed is the land that drains by overland flow (D8 on the 50&nbsp;m OS Terrain&nbsp;50
           DTM, with OS Open Rivers burned in) into <em>any part</em> of the site polygon, joined with the
-          site itself. It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
+          site itself. Its boundaries are then redrawn at 1&nbsp;m from the Environment Agency's LIDAR
+          Composite DTM, with culverts and bridges from OpenStreetMap and EA River Obstacles opened, wherever
+          the DTM covers them (England). It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
           Sites marked <span class="flag">via sea</span> include land whose water reaches them only across
           tidal water or the sea, whether along near-shore flow paths or through the estuary and marine
           rules below; unmarked sites receive only land draining into them directly. A site that covers part of an estuary (<span class="flag">estuary</span>)
@@ -74,8 +77,12 @@
             Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights Reserved.
             Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and Database Right.
             OSPAR assessment units © OSPAR Commission (copyright waived).
-            The watersheds are a modelled product, not an official boundary; no endorsement by Natural England
-            or Ordnance Survey is implied. Basemap © OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors.</p>
+            Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+            River Obstacles © Environment Agency copyright and/or database right 2021.
+            © OpenStreetMap contributors. © Overture Maps Foundation.
+            Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
+            The watersheds are a modelled product, not an official boundary; no endorsement by Natural England,
+            Ordnance Survey, the Environment Agency or OpenStreetMap is implied. Basemap © OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors.</p>
         </details>
       </footer>
     </aside>

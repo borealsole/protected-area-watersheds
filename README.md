@@ -248,7 +248,11 @@ The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
 * **Data in `outputs/`:** derived from Natural England, Ordnance Survey, Environment Agency and
   Natural Resources Wales data under the
   [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
-  When using it, you must include this attribution:
+  The 1 m boundaries also used culverts and bridges from OpenStreetMap
+  ([ODbL v1.0](https://opendatacommons.org/licenses/odbl/1-0/)), read from the Overture Maps
+  release. No OpenStreetMap data is included in the outputs, so they are a *Produced Work* under
+  the ODbL: they carry its notice, and share-alike does not apply to them.
+  When using the data, you must include this attribution:
 
   > © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
   > Contains OS data © Crown copyright and database right 2026.
@@ -257,7 +261,12 @@ The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
   > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
   > Database Right.
   > OSPAR assessment units © OSPAR Commission (copyright waived).
+  > Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+  > River Obstacles © Environment Agency copyright and/or database right 2021.
+  > © OpenStreetMap contributors. © Overture Maps Foundation.
+  > Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
 
   See [`outputs/LICENCE.md`](outputs/LICENCE.md) for the full source list. The watersheds are
   a modelled product: they are not an official boundary, and no endorsement by Natural
-  England, Ordnance Survey, the Environment Agency, Natural Resources Wales or OSPAR is implied.
+  England, Ordnance Survey, the Environment Agency, Natural Resources Wales, OSPAR, the Rivers
+  Trust, OpenStreetMap or the Overture Maps Foundation is implied.

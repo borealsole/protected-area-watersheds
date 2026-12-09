@@ -177,7 +177,7 @@ def osm_features(bbox, cache_dir: Path) -> dict[str, gpd.GeoDataFrame]:
 def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: float = 15.0) -> int:
     """Open culverts in a DTM window (in place).  Returns the cells lowered.
 
-    *Lines* (OSM culverted waterways) are lowered to the lower of their two
+    *Lines* (OSM culverted waterways, and waterways under OSM bridges) are lowered to the lower of their two
     end elevations, so water can pass along them under the embankment.
     *Points* (River Obstacles culverts, which lie on the watercourse but carry
     no direction) open a pass: every cell within ``radius`` is lowered to the
@@ -196,7 +196,19 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
         for g in lines:
             parts = getattr(g, "geoms", [g])
             for ln in parts:
-                m = features.rasterize([(ln, 1)], out_shape=(nrows, ncols), transform=transform,
+                if ln.is_empty or ln.geom_type != "LineString":
+                    continue
+                # rasterize in the line's own bounding box, clipped to the window
+                bx0, by0, bx1, by1 = ln.bounds
+                c0, r1 = inv * (bx0, by0)
+                c1, r0 = inv * (bx1, by1)
+                r0, c0 = max(int(np.floor(r0)) - 1, 0), max(int(np.floor(c0)) - 1, 0)
+                r1, c1 = min(int(np.ceil(r1)) + 1, nrows), min(int(np.ceil(c1)) + 1, ncols)
+                if r0 >= r1 or c0 >= c1:
+                    continue
+                sub = z[r0:r1, c0:c1]
+                m = features.rasterize([(ln, 1)], out_shape=sub.shape,
+                                       transform=transform * transform.translation(c0, r0),
                                        all_touched=True, dtype=np.uint8).astype(bool)
                 if not m.any():
                     continue
@@ -208,8 +220,8 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
                 if not ends:
                     continue
                 level = np.float32(min(ends))
-                sel = m & (z > level)
-                z[sel] = level
+                sel = m & (sub > level)
+                sub[sel] = level
                 lowered += int(sel.sum())
     if points is not None:
         rad = int(np.ceil(radius))
@@ -229,3 +241,122 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
             win[sel] = level
             lowered += int(sel.sum())
     return lowered
+
+
+# --- England-wide extracts for the full 1 m run ---------------------------
+
+ENGLAND_BBOX = (82000, 5000, 656000, 658000)
+BRIDGE_BUFFER_M = 15.0
+
+
+def _scan(kind: str, bbox, columns, extra=None):
+    """Batches of one Overture type for a BNG ``bbox`` (row groups pruned on bbox)."""
+    import pyarrow.compute as pc
+    import pyarrow.dataset as ds
+    import pyarrow.fs as pafs
+
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    fs = pafs.S3FileSystem(anonymous=True, region="us-west-2", proxy_options=proxy or None)
+    w, s, e, n = _wgs84_box(bbox)
+    d = ds.dataset(f"{OVERTURE_BUCKET}/release/{OVERTURE_RELEASE}/{kind}/", filesystem=fs, format="parquet")
+    f = ((pc.field("bbox", "xmin") <= e) & (pc.field("bbox", "xmax") >= w)
+         & (pc.field("bbox", "ymin") <= n) & (pc.field("bbox", "ymax") >= s))
+    if extra is not None:
+        f = f & extra
+    yield from d.scanner(filter=f, columns=columns + ["geometry"], batch_size=65536).to_batches()
+
+
+def _bridge_parts(geom, flags):
+    """The parts of a segment line flagged ``is_bridge`` (``between`` is a fraction range)."""
+    out = []
+    for fl in flags if flags is not None else ():
+        vals = fl["values"]
+        if vals is None or "is_bridge" not in list(vals):
+            continue
+        b = fl["between"]
+        if b is None or len(b) != 2:
+            out.append(geom)
+        else:
+            out.append(shapely.ops.substring(geom, float(b[0]), float(b[1]), normalized=True))
+    return out
+
+
+def england_extracts(cache_dir: Path) -> dict[str, Path]:
+    """Fetch (once) the culvert and bridge data for England.
+
+    Writes three GeoParquet files (BNG) and returns their paths:
+
+    * ``ro_culverts``: EA River Obstacles culverts (points; OGL).
+    * ``osm_culverts``: OSM waterways tagged as culverted (lines; ODbL).
+    * ``osm_bridge_waterways``: OSM waterways (canals excluded) where they pass
+      under a road or railway bridge, clipped to ``BRIDGE_BUFFER_M`` around
+      the bridge (lines; ODbL).  The DTM may keep a bridge deck or its
+      abutments; these lines are opened like culverts.
+    """
+    import pyarrow.compute as pc
+    import shapely.ops
+
+    cache_dir = Path(cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    paths = {k: cache_dir / f"{k}_england.parquet"
+             for k in ("ro_culverts", "osm_culverts", "osm_bridge_waterways")}
+    if all(p.exists() for p in paths.values()):
+        return paths
+    to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
+
+    if not paths["ro_culverts"].exists():
+        g = river_obstacle_culverts(ENGLAND_BBOX, cache_dir)
+        keep = [c for c in ("objectid", "ea_obstructid", "watercourse", "verification_status") if c in g]
+        g[keep + ["geometry"]].to_parquet(paths["ro_culverts"])
+        log.info("River Obstacles: %d culverts", len(g))
+
+    if not (paths["osm_culverts"].exists() and paths["osm_bridge_waterways"].exists()):
+        culv, ways = [], []
+        t = time.time()
+        for b in _scan("theme=base/type=water", ENGLAND_BBOX, ["subtype", "class", "source_tags"],
+                       pc.field("subtype").isin(["stream", "river", "canal", "water"])):
+            geoms = shapely.from_wkb(b.column("geometry").to_numpy(zero_copy_only=False))
+            lines = np.isin(shapely.get_type_id(geoms), [1, 5])  # (Multi)LineString
+            tags = b.column("source_tags").to_pylist()
+            for g, tg, ok in zip(geoms, tags, lines):
+                if not ok:
+                    continue
+                tg = dict(tg) if tg else {}
+                ww = tg.get("waterway")
+                if ww is None:
+                    continue
+                if tg.get("tunnel") in TUNNEL_VALUES:
+                    culv.append((ww, tg.get("tunnel"), g))
+                elif ww != "canal":
+                    ways.append(g)
+        log.info("Overture water: %d culverted, %d other waterway lines (%.0f s)",
+                 len(culv), len(ways), time.time() - t)
+        cg = gpd.GeoDataFrame({"waterway": [c[0] for c in culv], "tunnel": [c[1] for c in culv]},
+                              geometry=shapely.transform(np.array([c[2] for c in culv]), lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1]))),
+                              crs=27700)
+        cg[cg.intersects(shapely.box(*ENGLAND_BBOX))].to_parquet(paths["osm_culverts"])
+        del culv
+        bridges = []
+        t = time.time()
+        for b in _scan("theme=transportation/type=segment", ENGLAND_BBOX,
+                       ["subtype", "road_flags", "rail_flags"], pc.field("subtype").isin(["road", "rail"])):
+            geoms = shapely.from_wkb(b.column("geometry").to_numpy(zero_copy_only=False))
+            sub = b.column("subtype").to_pylist()
+            rf = b.column("road_flags").to_pylist()
+            qf = b.column("rail_flags").to_pylist()
+            for g, s_, r_, q_ in zip(geoms, sub, rf, qf):
+                fl = r_ if s_ == "road" else q_
+                if fl:
+                    bridges += _bridge_parts(g, fl)
+        log.info("Overture segments: %d bridge parts (%.0f s)", len(bridges), time.time() - t)
+        tr = lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1]))
+        bg = shapely.transform(np.array(bridges), tr)
+        wg = gpd.GeoSeries(shapely.transform(np.array(ways), tr), crs=27700)
+        del ways
+        zones = shapely.buffer(bg, BRIDGE_BUFFER_M)
+        ib, iw = wg.sindex.query(bg, predicate="intersects")
+        parts = shapely.intersection(np.asarray(wg.values)[iw], zones[ib])
+        parts = [p for p in shapely.get_parts(parts) if p.geom_type == "LineString" and p.length > 0]
+        gpd.GeoDataFrame(geometry=parts, crs=27700).to_parquet(paths["osm_bridge_waterways"])
+        log.info("OSM waterways under bridges: %d pieces", len(parts))
+    return paths

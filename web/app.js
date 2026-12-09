@@ -440,7 +440,8 @@
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
       customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026. " +
-        "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. Offshore areas: OSPAR",
+        "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. Offshore areas: OSPAR. " +
+        "1 m boundaries: EA LIDAR Composite DTM; culverts and bridges © OpenStreetMap contributors (ODbL), EA River Obstacles",
     }));
     map.on("style.load", addOverlays);
     map.on("load", () => {

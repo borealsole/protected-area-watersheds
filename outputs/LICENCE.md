@@ -5,6 +5,13 @@ They are published under the **Open Government Licence v3.0**
 (<https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/>),
 as the source licences require (the OSPAR data carry no copyright restriction).
 
+The watershed boundaries were redrawn at 1 m using culverts and bridges from
+OpenStreetMap. OpenStreetMap data is licensed under the
+[Open Database Licence (ODbL) v1.0](https://opendatacommons.org/licenses/odbl/1-0/).
+The files contain no OpenStreetMap data: OpenStreetMap was only used to open
+culverts and bridges in the terrain model, so the watersheds are a **Produced Work**
+under the ODbL and carry its notice (below). Share-alike does not apply to them.
+
 If you use or redistribute these files, include this attribution:
 
 > © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
@@ -14,6 +21,10 @@ If you use or redistribute these files, include this attribution:
 > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
 > Database Right.
 > OSPAR assessment units © OSPAR Commission (copyright waived).
+> Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+> River Obstacles © Environment Agency copyright and/or database right 2021.
+> © OpenStreetMap contributors. © Overture Maps Foundation.
+> Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
 
 ## Sources
 
@@ -28,9 +39,13 @@ If you use or redistribute these files, include this attribution:
 | [WFD Transitional and Coastal Water Bodies Cycle 4 Classification 2025 (Full Resolution)](https://www.data.gov.uk/dataset/feb8a0c2-e53b-4bde-add2-5d349faffc1f/wfd-transitional-and-coastal-water-bodies-cycle-4-classification-2025-full-resolution) | Environment Agency | OGL v3.0 | estuaries and coastal waters (transitional and coastal water bodies) |
 | [WFD Transitional Waterbodies Cycle 3](https://datamap.gov.wales/layers/geonode:nrw_wfd_transitional_c3_baseline_classification) | Natural Resources Wales (DataMapWales) | OGL v3.0 | estuaries in Wales and across the border (Dee, Wye, Usk, Severn) |
 | [WFD Coastal Waterbodies Cycle 3](https://datamap.gov.wales/layers/geonode:nrw_wfd_coastal_c3_baseline_classification) | Natural Resources Wales (DataMapWales) | OGL v3.0 | coastal water bodies in Wales (Dee, Severn) |
+| [LIDAR Composite Digital Terrain Model (DTM) – 1m, 2022](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc) | Environment Agency (Defra Survey Data Download) | OGL v3.0 | 1 m watershed boundaries |
+| [River Obstacles](https://river-obstacles-theriverstrust.hub.arcgis.com/) (culverts) | Environment Agency and the Rivers Trust | OGL v3.0 | culverts opened in the 1 m DTM |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) culverted waterways, road and rail bridges, and waterways under bridges, read from the [Overture Maps](https://overturemaps.org/) release 2026-11-18.0 | OpenStreetMap contributors; Overture Maps Foundation | ODbL v1.0 | culverts and bridges opened in the 1 m DTM (Produced Work) |
 | [OSPAR Concentration of Nutrients Assessment Units (QSR 2023), v002](https://odims.ospar.org/en/submissions/ospar_nutrient_concentrations_au_2022_06_002/) | OSPAR Commission (ODIMS) | copyright waived | offshore receiving waters |
 
 The watersheds are a modelled product. They do not represent an official
 designation or boundary of Natural England, Ordnance Survey, the Environment
-Agency, Natural Resources Wales, OSPAR or any other body,
+Agency, Natural Resources Wales, OSPAR, the Rivers Trust, OpenStreetMap, the Overture
+Maps Foundation or any other body,
 and no endorsement by them is implied. They are provided as is, with no warranty.

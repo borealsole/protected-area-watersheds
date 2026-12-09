@@ -391,3 +391,47 @@ def test_culvert_burning_opens_embankment():
     zp = z.copy()
     assert burn_culverts(zp, tr, points=[shapely.Point(20.5, 40 - 20.5)], radius=5) > 0
     assert (zp[18:23, 20] == 10.0).all() and (zp[18:23, 5] == 14.0).all()
+
+
+def test_refine_tile_ids_and_helpers():
+    from protected_area_watersheds.refine import dilate, fill_from_nearest, tile_key, tile_origin
+
+    assert tile_origin("SD4570") == (345000, 470000)
+    assert tile_origin("TQ3080") == (530000, 180000)
+    assert tile_origin("SV9010") == (90000, 10000)
+    assert tile_key(*tile_origin("NZ2560")) == (85, 112)
+    m = np.zeros((7, 7), bool)
+    m[3, 3] = True
+    assert dilate(m, 2).sum() == 25
+    v = np.zeros((5, 5), np.uint64)
+    known = np.zeros((5, 5), bool)
+    v[0, 0], known[0, 0] = 3, True
+    v[4, 4], known[4, 4] = 5, True
+    f = fill_from_nearest(v, known)
+    assert f[1, 1] == 3 and f[3, 3] == 5 and f[0, 0] == 3
+
+
+def test_refine_seed_rule_keeps_rivers_the_50m_model_counts():
+    import shapely
+
+    from protected_area_watersheds.refine import F, WIN, _site_seeds, components
+
+    lab, n = components(np.array([[1, 0, 0], [0, 1, 0], [0, 0, 0], [1, 1, 0]], bool))
+    assert n == 2 and lab[0, 0] == lab[1, 1] != lab[3, 0]
+
+    size = WIN * F  # a whole window, 1 m cells
+    bbox = (0, 0, size, size)
+    site = shapely.box(2000, 2000, 2100, 2100)
+    rivers = np.zeros((size, size), bool)
+    rivers[size - 2050, 2000:2100] = True  # river through the middle
+    rivers[size - 2097, 2000:2100] = True  # river 3 m inside the northern edge
+    none50 = np.zeros((WIN, WIN), bool)
+    all50 = np.ones((WIN, WIN), bool)
+    edge_cell = (size - 2097) * size + 2050
+    mid_cell = (size - 2050) * size + 2050
+    s_none = set(_site_seeds(site, bbox, rivers, none50).tolist())
+    s_all = set(_site_seeds(site, bbox, rivers, all50).tolist())
+    # a river through the site always seeds it
+    assert mid_cell in s_none and mid_cell in s_all
+    # an edge-only river seeds it only where the 50 m model says the land drains there
+    assert edge_cell not in s_none and edge_cell in s_all
