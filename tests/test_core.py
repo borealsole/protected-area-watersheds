@@ -322,3 +322,36 @@ def test_band_refinement_reproduces_full_fine_labelling():
     assert (base != ref).any()  # the coarse model alone is wrong somewhere
     assert (labels == ref).all()
     assert seen.mean() < 1.0
+
+
+def test_dtm_enclosed_nodata_filled_edge_nodata_kept():
+    from protected_area_watersheds.lidar_dtm import fill_enclosed_nodata
+
+    z = np.full((10, 10), 5.0, np.float32)
+    z[4:6, 4:6] = np.nan  # enclosed hole (e.g. a lake without returns)
+    z[4, 3] = 2.0  # lowest rim cell
+    z[:, 0] = np.nan  # no-data along the edge (sea)
+    n = fill_enclosed_nodata(z.ravel(), 10, 10)
+    assert n == 4
+    assert np.all(z[4:6, 4:6] == 2.0)
+    assert np.isnan(z[:, 0]).all()
+
+
+def test_dtm_breaching_cuts_thin_embankment_instead_of_distant_spill():
+    from protected_area_watersheds.lidar_dtm import condition
+
+    # A hollow (5 m) closed by a thin 7 m embankment to the east, beyond which the
+    # ground is 4 m, and by a long 6 m sill to the west (the lower spill point).
+    z = np.full((21, 41), 9.0, np.float32)
+    z[8:13, 15:25] = 5.0  # hollow
+    z[8:13, 25] = 7.0  # embankment (one cell)
+    z[8:13, 26:41] = np.linspace(4.0, 3.0, 15)  # lower valley east, to the edge
+    z[10, 0:15] = 6.0  # long sill channel west to the edge
+    z[10, 0] = 1.0
+    dirs_fill, _ = condition(z.copy(), breach=False)
+    dirs_breach, stats = condition(z.copy(), breach=True, max_dist=10, max_depth=3.0)
+    up = _upstream(dirs_breach, [10 * 41 + 30])  # a cell east of the embankment
+    up_fill = _upstream(dirs_fill, [10 * 41 + 30])
+    assert 10 * 41 + 20 in up  # the hollow drains east through the embankment
+    assert 10 * 41 + 20 not in up_fill  # filling alone sends it west over the sill
+    assert stats["breached"] >= 1

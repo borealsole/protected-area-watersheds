@@ -93,20 +93,13 @@ def tiles_touched(mask2d: np.ndarray, size: int) -> int:
     return int(mask2d.reshape(nr // size, size, nc // size, size).any(axis=(1, 3)).sum())
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("workdir", type=Path)
-    ap.add_argument("--outputs", type=Path, default=Path("outputs"))
-    ap.add_argument("--max-requests", type=int, default=4)
-    args = ap.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    t0 = time.time()
-    W = args.workdir
-    x0, y0, x1, y1 = WINDOW
+def setup(W: Path, outputs: Path, window=WINDOW) -> dict:
+    """50 m signatures and units, 1 m site bits and the sites to evaluate."""
+    x0, y0, x1, y1 = window
     grid = Grid(0, 0, 700_000, 700_000, 50.0)
     d8 = np.load(sorted(glob.glob(f"{W}/d8_*.npy"))[-1], mmap_mode="r").reshape(-1)
     acc = np.load(sorted(glob.glob(f"{W}/acc_*.npy"))[-1], mmap_mode="r").reshape(-1)
-    sites = load_sites(W, WINDOW)
+    sites = load_sites(W, window)
     log.info("%d sites intersect the window", len(sites))
 
     # ---- 50 m: seeds as in the pipeline, signatures, units ----
@@ -129,11 +122,7 @@ def main() -> None:
     units = np.unique(s50[land50 & (s50 != 0)])
     log.info("50 m: %d drainage units with at least one site", units.size)
 
-    # ---- 1 m: directions (cached), site bits, reference labelling ----
-    client = Client(W / "lidar", max_requests=args.max_requests)
-    raw = client.window(DIRECTION_SERVICE, WINDOW)
-    dirs1 = window_directions(raw).ravel()
-    del raw
+    # ---- 1 m site bits ----
     nr1, nc1 = y1 - y0, x1 - x0
     tr = from_origin(x0, y1, 1.0, 1.0)
     bits1 = np.zeros((nr1, nc1), np.uint64)
@@ -143,11 +132,9 @@ def main() -> None:
         del m
     bits1 = bits1.ravel()
     base = (np.repeat(np.repeat(s50, F, 0), F, 1).ravel() | bits1)
-    log.info("1 m reference labelling of %d cells", dirs1.size)
-    ref = signatures(dirs1, bits1, nr1, nc1)
 
     # sites to evaluate: 50 m watershed well inside the window
-    ws_pub = pd.concat([gpd.read_parquet(args.outputs / f"{d}_watersheds.parquet").assign(des=d)
+    ws_pub = pd.concat([gpd.read_parquet(outputs / f"{d}_watersheds.parquet").assign(des=d)
                         for d in ("spa", "sac", "ramsar", "sssi")])
     ws_pub = ws_pub.set_index(["des", "site_code"])
     evaluate = []
@@ -161,18 +148,33 @@ def main() -> None:
                 and p.estuaries == "" and p.coastal_waters == "":
             evaluate.append((k, p.site_name, r.des))
     log.info("evaluating %d sites fully inside the window", len(evaluate))
-
-    def area(lab, k):
-        return int(((lab & np.uint64(1 << k)) != 0).sum())
-
-    rows = []
-    summary = {"window_km2": nr1 * nc1 / 1e6, "units": int(units.size), "sites_in_window": len(sites),
-               "sites_evaluated": len(evaluate), "requests": client.requests}
     evalmask = np.uint64(0)
     for k, _, _ in evaluate:
         evalmask |= np.uint64(1 << k)
-    edge50 = changes(np.where(land50, s50, np.uint64(0)))
-    for B in BANDS_M:
+    return {"sites": sites, "s50": s50, "land50": land50, "units": units, "nr1": nr1, "nc1": nc1,
+            "bits1": bits1, "base": base, "evaluate": evaluate, "evalmask": evalmask,
+            "transform": tr}
+
+
+def area(lab, k):
+    return int(((lab & np.uint64(1 << k)) != 0).sum())
+
+
+def run_bands(ctx: dict, dirs1: np.ndarray, bands=BANDS_M):
+    """Full 1 m labelling and band refinement for one 1 m direction grid.
+
+    Returns ``(ref, rows, summary)``: the full 1 m signatures, per-site rows
+    and band statistics.
+    """
+    nr1, nc1, bits1, base = ctx["nr1"], ctx["nc1"], ctx["bits1"], ctx["base"]
+    s50, evaluate, evalmask = ctx["s50"], ctx["evaluate"], ctx["evalmask"]
+    log.info("1 m reference labelling of %d cells", dirs1.size)
+    ref = signatures(dirs1, bits1, nr1, nc1)
+    rows = []
+    summary = {"window_km2": nr1 * nc1 / 1e6, "units": int(ctx["units"].size),
+               "sites_in_window": len(ctx["sites"]), "sites_evaluated": len(evaluate)}
+    edge50 = changes(np.where(ctx["land50"], s50, np.uint64(0)))
+    for B in bands:
         band50 = dilate(edge50, B // 50)
         active = np.repeat(np.repeat(band50, F, 0), F, 1).astype(np.uint8).ravel()
         n_band = int(active.sum())
@@ -182,10 +184,10 @@ def main() -> None:
         per_site_band = 0
         for k, name, des in evaluate:
             m = ((s50 & np.uint64(1 << k)) != 0)
-            per_site_band += int(dilate(changes(m.astype(np.uint8)) , B // 50).sum()) * F * F
+            per_site_band += int(dilate(changes(m.astype(np.uint8)), B // 50).sum()) * F * F
         summary[f"band_{B}"] = {
             "band_pct": round(100 * n_band / dirs1.size, 1),
-            "read_pct": round(100 * seen2.mean(), 1),
+            "read_pct": round(100 * float(seen2.mean()), 1),
             "expanded_km2": round(expanded / 1e6, 3),
             "rounds": rounds,
             # differences in the bits of evaluated sites (others run off the window)
@@ -206,6 +208,23 @@ def main() -> None:
                          "ws_1m_band_km2": round(ab / 1e6, 3),
                          "band_vs_full_mismatch_m2": a1 + ab - 2 * both})
         del labels, seen, active
+    return ref, rows, summary
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("workdir", type=Path)
+    ap.add_argument("--outputs", type=Path, default=Path("outputs"))
+    ap.add_argument("--max-requests", type=int, default=4)
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    t0 = time.time()
+    W = args.workdir
+    ctx = setup(W, args.outputs)
+    client = Client(W / "lidar", max_requests=args.max_requests)
+    dirs1 = window_directions(client.window(DIRECTION_SERVICE, WINDOW)).ravel()
+    ref, rows, summary = run_bands(ctx, dirs1)
+    summary["requests"] = client.requests
     df = pd.DataFrame(rows)
     out = W / "lidar"
     df.to_csv(out / "prototype_bands_sites.csv", index=False)
