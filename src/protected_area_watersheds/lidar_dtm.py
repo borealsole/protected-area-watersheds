@@ -86,7 +86,9 @@ class SurveyTiles:
             if r.status_code == 200:
                 return r
             log.warning("HTTP %s from %s; backing off", r.status_code, url)
-            if r.status_code < 500 and r.status_code != 429:
+            # 404 can mean the tile is still being prepared ("a delay of up to a
+            # couple of minutes"); 429 and 5xx mean the service is busy.
+            if r.status_code < 500 and r.status_code not in (404, 429):
                 break
             time.sleep(180 * (attempt + 1))
         raise RuntimeError(f"could not fetch {url}")
