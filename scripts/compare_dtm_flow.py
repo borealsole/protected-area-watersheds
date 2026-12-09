@@ -2,7 +2,8 @@
 
 Runs the shared-unit band prototype (scripts/prototype_bands.py) on flow
 directions derived from the 1 m DTM under three levels of hydrological
-conditioning, and compares each with the EA's own 1 m flow direction grid.
+conditioning (optionally with culverts from EA River Obstacles and/or
+OpenStreetMap opened first, see protected_area_watersheds.culverts), and compares each with the EA's own 1 m flow direction grid.
 
 Needs the DTM window (5 km tiles downloaded politely and cached, see
 protected_area_watersheds.lidar_dtm) and, for the comparison, the cached EA
@@ -30,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 from prototype_bands import WINDOW, run_bands, setup  # noqa: E402
 
 from protected_area_watersheds.lidar import DIRECTION_SERVICE, Client, window_directions  # noqa: E402
+from protected_area_watersheds import culverts  # noqa: E402
 from protected_area_watersheds.lidar_dtm import SurveyTiles, condition  # noqa: E402
 
 log = logging.getLogger("compare_dtm_flow")
@@ -38,6 +40,9 @@ VARIANTS = {
     "burn+fill": dict(burn=True, breach=False),
     "burn+breach+fill": dict(burn=True, breach=True),
     "coast+burn+breach+fill": dict(burn=True, breach=True, sea_level=4.0),
+    "full+ro_culverts": dict(burn=True, breach=True, sea_level=4.0, culverts=("ro",)),
+    "full+osm_culverts": dict(burn=True, breach=True, sea_level=4.0, culverts=("osm",)),
+    "full+both_culverts": dict(burn=True, breach=True, sea_level=4.0, culverts=("ro", "osm")),
 }
 BURN_DEPTH = 5.0
 
@@ -69,6 +74,8 @@ def main() -> None:
     ap.add_argument("workdir", type=Path)
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))
     ap.add_argument("--max-requests", type=int, default=8, help="DTM download requests allowed")
+    ap.add_argument("--variants", nargs="+", choices=list(VARIANTS), default=list(VARIANTS))
+    ap.add_argument("--tag", default="", help="suffix for the output file names")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     W = args.workdir
@@ -85,10 +92,18 @@ def main() -> None:
     summary = {"ea_grid": sum_ea, "dtm_nodata_pct": round(100 * float(np.isnan(dtm).mean()), 2),
                "ea_no_direction_pct": round(100 * float((ea >= 8).mean()), 1)}
     rows = {}
-    for name, v in VARIANTS.items():
+    cache = W / "culverts"
+    cache.mkdir(exist_ok=True)
+    culv = {"ro": dict(points=culverts.river_obstacle_culverts(WINDOW, cache).geometry),
+            "osm": dict(lines=culverts.osm_features(WINDOW, cache)["culverts"].geometry)}
+    for name in args.variants:
+        v = VARIANTS[name]
         t = time.time()
-        dirs, stats = condition(dtm.copy(), rivers if v["burn"] else None, BURN_DEPTH, breach=v["breach"],
+        z = dtm.copy()
+        lowered = sum(culverts.burn_culverts(z, ctx["transform"], **culv[k]) for k in v.get("culverts", ()))
+        dirs, stats = condition(z, rivers if v["burn"] else None, BURN_DEPTH, breach=v["breach"],
                                 sea_level=v.get("sea_level"))
+        stats["culvert_cells_lowered"] = lowered
         dirs = dirs.ravel()
         both = (dirs < 8) & (ea < 8)
         stats["dtm_no_direction_pct"] = round(100 * float((dirs >= 8).mean()), 1)
@@ -108,8 +123,8 @@ def main() -> None:
         rows[key]["50m_iou_vs_ea"] = iou
     df = pd.DataFrame.from_dict(rows, orient="index").round(3)
     df.index = [f"{n} ({d})" for d, n in df.index]
-    df.to_csv(out_dir / "dtm_vs_ea_sites.csv")
-    (out_dir / "dtm_vs_ea_summary.json").write_text(json.dumps(summary, indent=1))
+    df.to_csv(out_dir / f"dtm_vs_ea_sites{args.tag}.csv")
+    (out_dir / f"dtm_vs_ea_summary{args.tag}.json").write_text(json.dumps(summary, indent=1))
     print(df.to_string())
     print(json.dumps(summary, indent=1))
     ious = df[[c for c in df.columns if c.endswith("_iou_vs_ea")]]

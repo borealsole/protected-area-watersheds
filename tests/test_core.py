@@ -372,3 +372,22 @@ def test_dtm_open_sea_mask_stops_at_sea_wall():
     n = mask_open_sea(z.ravel(), 10, 12, np.float32(4.0))
     assert n == 40
     assert np.isnan(z[:, :4]).all() and (z[3:7, 5:9] == 2.0).all()
+
+
+def test_culvert_burning_opens_embankment():
+    import shapely
+    from rasterio.transform import from_origin
+
+    from protected_area_watersheds.culverts import burn_culverts
+
+    # valley floor at 10 m with a 4 m embankment across it (rows 18-22)
+    z = np.full((40, 40), 10.0, np.float32)
+    z[18:23, :] = 14.0
+    tr = from_origin(0, 40, 1, 1)
+    line = shapely.LineString([(20.5, 40 - 16.5), (20.5, 40 - 24.5)])
+    zl = z.copy()
+    assert burn_culverts(zl, tr, lines=[line]) > 0
+    assert (zl[18:23, 20] == 10.0).all() and (zl[18:23, 5] == 14.0).all()
+    zp = z.copy()
+    assert burn_culverts(zp, tr, points=[shapely.Point(20.5, 40 - 20.5)], radius=5) > 0
+    assert (zp[18:23, 20] == 10.0).all() and (zp[18:23, 5] == 14.0).all()

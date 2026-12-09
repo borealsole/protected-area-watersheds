@@ -355,5 +355,118 @@ For the full run:
    also be used **as a check**, without publishing anything derived from it:
    where the two disagree by more than a threshold, the site is flagged for
    review. At Leighton Moss that would have flagged exactly the culvert above.
+   The comparison of culvert sources below found OSM the better choice: its
+   culverts fix Leighton Moss.
 4. Refine first the small and lowland sites, where 1 m changes the answer.
    Large catchments can stay at 50 m with refined edges.
+
+## Culvert coverage: EA data versus OpenStreetMap
+
+The test above showed that the DTM route needs culverts. This section compares
+the two candidate sources.
+
+### Sources
+
+- **EA Detailed River Network (DRN).** The DRN itself is licensed, not open
+  data, and the EA is replacing it with OS MasterMap Water Network. It cannot
+  be tested or published here. Its open counterpart is **EA River Obstacles**
+  (OGL; © Environment Agency copyright and/or database right 2021). That is
+  the EA's obstacle inventory, compiled from OS maps and the DRN and maintained
+  with the Rivers Trust. It records culverts as points, but only those catalogued as
+  obstacles to fish, not every culvert in the DRN. It is used here as the EA
+  source.
+- **OpenStreetMap** (ODbL; © OpenStreetMap contributors). These are waterways
+  tagged `tunnel=culvert` (or `yes`/`flooded`), mapped as lines through the
+  structure. OSM's own servers (Overpass, Geofabrik) dropped every connection
+  from this environment. The same data was therefore read from the
+  [Overture Maps](https://overturemaps.org/) release on AWS, which keeps
+  OSM's original tags (release 2026-11-18.0). Roads and railways, with their
+  bridge flags, came from the same release.
+
+Code: `protected_area_watersheds.culverts` (fetching and burning) and
+`scripts/compare_culverts.py`.
+
+### Coverage in five contrasting windows (each 10 × 8 km)
+
+"Crossings" are points where an OS Open Rivers watercourse (canals excluded)
+crosses a road or railway not flagged as a bridge. Each must carry the water
+through a culvert, or under an unmapped bridge. A crossing counts as covered
+when a source has a culvert within 30 m. Open Rivers omits most field drains,
+so these crossings understate the culverts that matter.
+
+| Window | River Obstacles culverts /km² | OSM culverts /km² | River Obstacles points with an OSM culvert within 30 m | Crossings | Covered by River Obstacles | Covered by OSM | Covered by either |
+|---|---|---|---|---|---|---|---|
+| Leighton Moss (limestone coast) | 0.17 | 0.76 | 36% | 21 | 24% | 29% | 48% |
+| Somerset Levels (drained peat) | 0.10 | 0.33 | 12% | 15 | 33% | 27% | 53% |
+| Fens, Woodwalton (drained fen) | 0.19 | 1.38 | 7% | 24 | 50% | 4% | 50% |
+| Manchester (urban) | 0.56 | 1.21 | 82% | 97 | 40% | 86% | 90% |
+| Dark Peak (upland) | 0.11 | 0.33 | 44% | 4 | 25% | 50% | 75% |
+
+- **Count:** OSM has 2 to 7 times as many culverts as River Obstacles in every
+  window.
+- **Overlap:** the two sources overlap little. Outside Manchester, only 7–44%
+  of River Obstacles culverts have an OSM culvert within 30 m, so each source
+  holds culverts the other lacks.
+- **Where OSM wins:** where mappers have been thorough, OSM is much better.
+  In Manchester it covers 86% of crossings against 40%. It is also better in
+  the uplands.
+- **Where River Obstacles wins:** in the drained lowlands River Obstacles
+  covers the main-river crossings better. In the Fens it covers 50% against
+  4%, because OSM's Fenland culverts are almost all on field drains and
+  ditches. Those culverts still matter at 1 m, but they don't show in this
+  measure.
+- **Together** the two cover about half of the rural crossings, so many
+  culverts are missing from both. Some of these crossings are bridges that
+  aren't flagged.
+
+### Effect on the DTM watersheds (Leighton Moss window)
+
+The fully pre-processed DTM was conditioned again with culverts opened first.
+OSM lines are lowered to the lower of their two ends. Each River Obstacles
+point opens a 15 m-radius pass to the lowest ground around it. The results
+were compared with the EA flow grid as before.
+
+| Variant | Same direction as EA grid | Median IoU | Area-weighted IoU | Leighton Moss km² (EA 9.84) | Hawes Water SSSI km² (EA 10.44) |
+|---|---|---|---|---|---|
+| Full pre-processing, no culverts | 84.9% | 0.984 | 0.754 | 5.96 | 12.39 |
+| + River Obstacles culverts | 84.9% | 0.984 | 0.754 | 5.96 | 12.39 |
+| + OSM culverts | 85.1% | 0.987 | **0.984** | **9.96** | **10.31** |
+| + both | 85.1% | 0.987 | 0.984 | 9.96 | 10.31 |
+| 50 m published | — | 0.859 | 0.870 | 9.77 | 9.35 |
+
+- OSM has the culvert under the railway at Silverdale station, 2 m from where
+  the EA grid crosses the embankment. With it opened, Leighton Moss (SPA,
+  Ramsar and SSSI) goes from IoU 0.59 to 0.985, and Hawes Water from 0.82 to
+  0.99.
+- River Obstacles' nearest culvert is 1.1 km away, and its 14 culverts in the
+  window change no watershed.
+- Every watershed in the window now agrees with the EA grid at IoU ≥ 0.95.
+- OSM tags the railway there as a bridge. A crossing that OSM marks as a
+  bridge also needs opening, so bridges should be burned too (see
+  "Recommendation" below).
+
+### Recommendation
+
+**Use OpenStreetMap culverts as the primary source, and add EA River Obstacles
+culverts as well.** OSM has several times the culverts, and it was the source
+that fixed the watershed which mattered here. River Obstacles is cheap to add,
+does no harm in this test, and fills gaps on the main rivers of the drained
+lowlands. The DRN itself isn't needed for this, and couldn't be published
+from anyway.
+
+For a full run:
+
+1. **Get OSM data as one England extract.** Use a Geofabrik `.osm.pbf` or
+   Overture, not per-window API calls. Fetch River Obstacles once for England
+   (about 1,000 records per request).
+2. **Burn bridges as well as culverts.** Use OSM road and rail bridges over
+   watercourses, and pass the watercourse under the deck the same way.
+3. **Accept that both sources are incomplete,** especially for field drains
+   under farm tracks. Keep the EA grid as a private check: where it and the
+   DTM disagree on a site, flag the site for review.
+4. **Licence.** OSM data is under the ODbL. Watersheds produced *using* OSM
+   culverts are most likely a "Produced Work": they need the attribution
+   "© OpenStreetMap contributors", and share-alike would apply only to any
+   database of culverts that is published. Check the OSM Foundation's
+   Produced Work and substantiality guidelines before publishing. River
+   Obstacles needs only the OGL attribution above.
