@@ -79,6 +79,7 @@ GRID_N = 14000  # coarse rows/cols (700 km)
 BAND_M = 100  # m, band around 50 m label changes
 SEA_LEVEL = 4.0  # m OD: 50 m sea cells at or below this are sea at 1 m
 BURN_DEPTH = 5.0  # m, OS Open Rivers
+RIVER_TEST_CELLS = 8  # 400 m: how far along a river the edge-river test looks
 EDGE_RIVER_M = 10.0  # m: river cells this close to a site's edge do not seed it
 LAYERS = ("spa", "sac", "ramsar", "sssi")
 WIN = (TILE + 2 * MARGIN) // CELL  # 120 coarse cells
@@ -333,11 +334,15 @@ def fill_from_nearest(values: np.ndarray, known: np.ndarray) -> np.ndarray:
 _W: dict = {}
 
 
-def _init(workdir: str, outdir: str):
+def _init(workdir: str, outdir: str, overrides: str | None = None):
     wd = Path(workdir)
     rdir = wd / "refine"
     with open(rdir / "windows.pkl", "rb") as f:
         _W["prep"] = pickle.load(f)
+    _W["over"] = {}
+    if overrides:
+        with open(overrides, "rb") as f:
+            _W["over"] = pickle.load(f)
     _W["sites"] = gpd.read_parquet(rdir / "sites.parquet")
     _W["d8"], _W["sea"] = _coarse(wd)
     ex = culverts.england_extracts(rdir)
@@ -394,14 +399,18 @@ def components(mask):
     return lab, n
 
 
-def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray) -> np.ndarray:
+def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
+                river50: np.ndarray | None = None) -> np.ndarray:
     """1 m cells of a site polygon that seed its watershed (flat window indices).
 
     A mapped river inside the polygon only near its edge (within
     ``EDGE_RIVER_M``) may just clip the site.  Such a river stretch seeds the
-    site only if the 50 m model agrees that the land around it drains to the
-    site (``site50``: the site's 50 m membership in the window); otherwise
-    its cells are left out, so the river's own catchment is not added.
+    site only if the 50 m model agrees that the river drains to the site
+    (``site50``: the site's 50 m membership in the window): at least a quarter
+    of the river's 50 m cells 100-400 m from the stretch must be in the 50 m
+    watershed.  Otherwise its cells are left out, so the river's own catchment
+    is not added.  ``river50`` marks 50 m cells holding river (computed from
+    ``rivers`` if not given).
     """
     x0, y0, x1, y1 = bbox
     g = shapely.intersection(geom, shapely.box(*bbox).buffer(EDGE_RIVER_M + 2))
@@ -426,16 +435,29 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray) -> np.ndarra
             poly50 = np.zeros_like(site50)
             pr, pc = np.nonzero(m)
             poly50[(pr + ro) // F, (pc + co) // F] = True
+            if river50 is None:
+                river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
             for k in range(1, n + 1):
                 if keep_inner[k]:
                     continue
                 rr, cc = np.nonzero(lab == k)
                 cr, cc_ = (rr + ro) // F, (cc + co) // F
-                near = np.zeros_like(site50)
-                near[cr, cc_] = True
-                near = dilate(near, 2) & ~poly50
-                if near.any() and site50[near].mean() >= 0.5:
-                    continue
+                stretch = np.zeros_like(site50)
+                stretch[cr, cc_] = True
+                close = dilate(stretch, 2)
+                # Does the 50 m model put the river itself, away from the site, in the
+                # watershed?  Test the river 100-400 m from the stretch; only where no
+                # river is there, fall back to the ground next to it.  (The ground next
+                # to a tiny site is always in its 50 m watershed, so it proves nothing
+                # where a river is available.)
+                far = dilate(stretch, RIVER_TEST_CELLS) & ~close & ~poly50 & river50
+                if far.any():
+                    if site50[far].mean() >= 0.25:
+                        continue
+                else:
+                    near = close & ~poly50
+                    if near.any() and site50[near].mean() >= 0.5:
+                        continue
                 m[rr, cc] = False
     r, c = np.nonzero(m)
     return (r + ro) * (x1 - x0) + (c + co)
@@ -486,8 +508,13 @@ def _up(a: np.ndarray) -> np.ndarray:
 
 def process_window(key, zips: list[str]) -> dict:
     t0 = time.time()
-    entries = _W["prep"]["windows"][key]
-    stats = {"window": list(key), "sites": len(entries)}
+    entries = list(_W["prep"]["windows"].get(key, []))
+    over = _W["over"].get(key, {})
+    if over:
+        entries = [(i, over.get(i, m)) for i, m in entries]
+        known = {i for i, _ in entries}
+        entries += [(i, m) for i, m in over.items() if i not in known]
+    stats = {"window": list(key), "sites": len(entries), "overrides": len(over)}
     w = window_dirs(key, zips)
     if w is None:
         stats["skipped"] = "no DTM in core"
@@ -499,6 +526,7 @@ def process_window(key, zips: list[str]) -> dict:
     valid = dirs != NODATA
     up = _up
     sites = _W["sites"]
+    river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
     pieces = []
     for g0 in range(0, len(entries), 64):
         group = entries[g0:g0 + 64]
@@ -522,7 +550,7 @@ def process_window(key, zips: list[str]) -> dict:
         bits = np.zeros(n1 * n1, np.uint64)
         for b, (i, _) in enumerate(group):
             site50 = (base50 >> np.uint64(b)) & np.uint64(1) == 1
-            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, site50)
+            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, site50, river50)
             if seeds.size:
                 bits[seeds] |= np.uint64(1 << b)
         labels, _, rounds, expanded = band_refine(dirs, n1, n1, active, base, bits)
@@ -569,8 +597,14 @@ def _finish(key, stats, pieces) -> dict:
 # --- scheduler -------------------------------------------------------------
 
 def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
-        max_cached: int = 400, limit: int | None = None, only=None) -> None:
-    """Refine every window (resumable: finished windows are skipped)."""
+        max_cached: int = 400, limit: int | None = None, only=None,
+        overrides: Path | None = None, done_dir: Path | None = None) -> None:
+    """Refine every window (resumable: finished windows are skipped).
+
+    With ``overrides`` (a stitching pass), ``only`` lists the windows to (re)process,
+    including windows outside the first pass, and ``done_dir`` holds that pass's
+    progress markers; pieces are always written to ``refine/pieces``.
+    """
     workdir, outdir = Path(workdir), Path(outdir)
     dl = Downloads(workdir / "refine" / "tiles", pause=pause)
     culverts.england_extracts(workdir / "refine")
@@ -578,16 +612,16 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     with open(prep_path, "rb") as f:
         prep = pickle.load(f)
     index = prep["index"]
-    done_dir = workdir / "refine" / "pieces"
+    done_dir = Path(done_dir) if done_dir else workdir / "refine" / "pieces"
     done_dir.mkdir(parents=True, exist_ok=True)
     keys = [k for k in prep["windows"] if k in index]
     if only is not None:
-        keys = [k for k in keys if k in set(only)]
+        keys = [k for k in set(only) if k in index] if overrides else [k for k in keys if k in set(only)]
     keys.sort(key=lambda k: (k[1], k[0]))
     keys = [k for k in keys if not (done_dir / f"{k[0]}_{k[1]}.json").exists()]
     if limit:
         keys = keys[:limit]
-    wanted = set(prep["windows"]) & set(index)
+    wanted = set(index)  # margins are read from every tile with DTM
     need = {}
     for k in keys:
         need[k] = [k] + [(k[0] + dx, k[1] + dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
@@ -658,7 +692,8 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     # forkserver: the downloader thread is running, so do not fork this process
     ctx = get_context("forkserver")
     with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init,
-                             initargs=(str(workdir), str(outdir)), max_tasks_per_child=25) as pool:
+                             initargs=(str(workdir), str(outdir), str(overrides) if overrides else None),
+                             max_tasks_per_child=25) as pool:
         while pending or inflight:
             if len(inflight) < workers + 1 and pending:
                 with lock:
@@ -683,6 +718,8 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
                 k = inflight.pop(fut)
                 try:
                     st = fut.result()
+                    if overrides:
+                        (done_dir / f"{k[0]}_{k[1]}.json").write_text(json.dumps(st))
                     n_done += 1
                     if n_done % 10 == 0 or st.get("skipped"):
                         el = time.time() - t0
@@ -690,7 +727,7 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
                                  n_done, len(keys), k, st.get("seconds"), st["sites"],
                                  f", {st['skipped']}" if st.get("skipped") else "",
                                  el / 3600, el / n_done * (len(keys) - n_done) / 3600)
-                except Exception as e:
+                except Exception:
                     log.exception("window %s failed", k)
                 for t in need[k]:
                     refs[t] -= 1
@@ -702,40 +739,192 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
 
 # --- assemble --------------------------------------------------------------
 
-def assemble(workdir: Path, outdir: Path) -> gpd.GeoDataFrame:
-    """Combine the 50 m watersheds with the 1 m pieces (unsimplified)."""
+_A: dict = {}
+
+
+def _assemble_site(i: int) -> tuple[int, bytes]:
+    """Worker: 50 m watershed outside the refined cores, plus the 1 m pieces and the site."""
+    p50, site, windows, wkbs = _A["p50"][i], _A["sites"][i], *_A["parts"][i]
+    cores = shapely.union_all([shapely.box(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
+                               for tx, ty in windows])
+    pieces = shapely.union_all([g for g in shapely.from_wkb(wkbs) if not g.is_empty])
+    g = shapely.union_all([shapely.difference(p50, cores), pieces, site])
+    if _A["simplify"] > 0:
+        g = shapely.simplify(g, _A["simplify"], preserve_topology=True)
+    return i, shapely.to_wkb(shapely.make_valid(g))
+
+
+def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.0) -> gpd.GeoDataFrame:
+    """Combine the 50 m watersheds with the 1 m pieces, one site per task in parallel.
+
+    Outside the cores of the windows that refined a site, its watershed keeps the 50 m
+    geometry; inside them it is replaced by the 1 m pieces. ``simplify`` (metres) is applied
+    to each assembled geometry.
+    """
     rdir = Path(workdir) / "refine"
     pub = load_published(Path(outdir))
     sites = gpd.read_parquet(rdir / "sites.parquet")
-    pdir = rdir / "pieces"
-    files = sorted(pdir.glob("*.parquet"))
-    tab = pa.concat_tables([
-        pq.read_table(f).append_column("window", pa.array([f.stem] * pq.read_metadata(f).num_rows))
-        for f in files])
-    df = tab.to_pandas()
-    log.info("%d pieces from %d windows", len(df), len(files))
-    geoms, refined = [], []
-    by_site = df.groupby("site")
-    for i, p50 in enumerate(pub.geometry.values):
-        if i not in by_site.groups:
-            geoms.append(p50)
-            refined.append(0)
-            continue
-        part = by_site.get_group(i)
-        cores = []
-        for w in part.window:
-            tx, ty = map(int, w.split("_"))
-            cores.append(shapely.box(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE))
-        cores = shapely.union_all(cores)
-        pieces = [g for g in shapely.from_wkb(part.wkb.values) if not g.is_empty]
-        g = shapely.union_all([shapely.difference(p50, cores), *pieces, sites.geometry.values[i]])
-        geoms.append(shapely.make_valid(g))
-        refined.append(len(part))
-        if i % 250 == 0:
-            log.info("assembled %d / %d", i, len(pub))
+    parts: dict[int, tuple[list, list]] = {}
+    files = sorted((rdir / "pieces").glob("*.parquet"))
+    for f in files:
+        tx, ty = map(int, f.stem.split("_"))
+        t = pq.read_table(f, columns=["site", "wkb"]).to_pydict()
+        for s, w in zip(t["site"], t["wkb"]):
+            ws, wk = parts.setdefault(int(s), ([], []))
+            ws.append((tx, ty))
+            wk.append(w)
+    log.info("%d pieces from %d windows for %d sites", sum(len(v[0]) for v in parts.values()),
+             len(files), len(parts))
+    _A.update(p50=pub.geometry.values, sites=sites.geometry.values, parts=parts, simplify=simplify)
+    geoms = list(pub.geometry.values)
+    if simplify > 0:
+        rest = [i for i in range(len(pub)) if i not in parts]
+        geoms_rest = shapely.make_valid(shapely.simplify(pub.geometry.values[rest], simplify,
+                                                         preserve_topology=True))
+        for i, g in zip(rest, geoms_rest):
+            geoms[i] = g
+    order = sorted(parts, key=lambda i: -sum(len(w) for w in parts[i][1]))
+    t0 = time.time()
+    # fork: workers read the pieces from the parent's memory instead of receiving copies
+    with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
+        for n, (i, wkb) in enumerate(ex.map(_assemble_site, order, chunksize=1), 1):
+            geoms[i] = shapely.from_wkb(wkb)
+            if n % 250 == 0 or n == len(order):
+                log.info("assembled %d / %d refined sites (%.0f s)", n, len(order), time.time() - t0)
+    _A.clear()
     out = pub.copy()
-    out["refined_windows"] = refined
-    return out.set_geometry(gpd.GeoSeries(geoms, crs=27700))
+    out["refined_windows"] = [len(parts[i][0]) if i in parts else 0 for i in range(len(pub))]
+    out = out.set_geometry(gpd.GeoSeries(geoms, crs=27700))
+    out.attrs["windows"] = {i: set(v[0]) for i, v in parts.items()}
+    return out
+
+
+# --- stitching passes --------------------------------------------------------
+#
+# A window sees 1 m flow only within its 6 km; beyond its 5 km core it relies on
+# the 50 m labels of its margin.  Where 1 m drainage differs from 50 m across a
+# tile edge, neighbouring windows disagree and the assembled watershed has a
+# straight "seam" along the tile line: a watershed cut off where its 1 m growth
+# runs into a tile not refined for the site, or kept where the next tile showed
+# the water goes elsewhere.  Each stitching pass finds the seams, gives the
+# windows on both sides the neighbours' 1 m result as the labels of their
+# margin, and reprocesses them; passes repeat until no seam is left.
+
+SEAM_MIN_M = 10.0
+STITCH_PASSES = 8
+_S: dict = {}
+
+
+def _tile_edges(tiles) -> tuple[list, list]:
+    edges = {}
+    for tx, ty in tiles:
+        edges[("v", tx, ty)] = ((tx - 1, ty), (tx, ty))
+        edges[("v", tx + 1, ty)] = ((tx, ty), (tx + 1, ty))
+        edges[("h", tx, ty)] = ((tx, ty - 1), (tx, ty))
+        edges[("h", tx, ty + 1)] = ((tx, ty), (tx, ty + 1))
+    geoms, sides = [], []
+    for (o, x, y), pair in edges.items():
+        a = (x * TILE, y * TILE)
+        b = (x * TILE, y * TILE + TILE) if o == "v" else (x * TILE + TILE, y * TILE)
+        geoms.append(shapely.buffer(shapely.LineString([a, b]), 0.05, cap_style="flat"))
+        sides.append(pair)
+    return geoms, sides
+
+
+def _seams_site(i: int) -> list:
+    """Windows on either side of each seam of site ``i``: boundary of the assembled
+    watershed along an edge of a tile refined for it, not shared with the 50 m one."""
+    tiles = _S["windows"].get(i)
+    if not tiles:
+        return []
+    b = shapely.difference(shapely.boundary(_S["geoms"][i]),
+                           shapely.buffer(shapely.boundary(_S["p50"][i]), 0.1))
+    if b.is_empty:
+        return []
+    geoms, sides = _tile_edges(tiles)
+    tree = shapely.STRtree(geoms)
+    out = set()
+    for j in tree.query(b):
+        if shapely.length(shapely.intersection(b, geoms[j])) > SEAM_MIN_M:
+            out.update(t for t in sides[j] if t in _S["index"])
+    return [(t, i) for t in out]
+
+
+def seam_windows(assembled: gpd.GeoDataFrame, p50: gpd.GeoDataFrame, index, workers: int = 4) -> dict:
+    """``{window: {site, ...}}`` for every seam of the assembled watersheds."""
+    _S.update(geoms=assembled.geometry.values, p50=p50.geometry.values,
+              windows=assembled.attrs["windows"], index=set(index))
+    out: dict = {}
+    with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
+        for pairs in ex.map(_seams_site, range(len(assembled)), chunksize=16):
+            for t, i in pairs:
+                out.setdefault(t, set()).add(i)
+    _S.clear()
+    return out
+
+
+def _margin_mask(key, p50_geom, geom) -> np.ndarray:
+    """50 m membership for a window: the 50 m watershed in the core, the current
+    (partly 1 m) watershed in the margin."""
+    tx, ty = key
+    tr = from_origin(tx * TILE - MARGIN, ty * TILE + TILE + MARGIN, CELL, CELL)
+    core = features.rasterize([(p50_geom, 1)], out_shape=(WIN, WIN), transform=tr, dtype=np.uint8)
+    cur = features.rasterize([(geom, 1)], out_shape=(WIN, WIN), transform=tr, dtype=np.uint8)
+    m = cur.astype(bool)
+    k = MARGIN // CELL
+    m[k:WIN - k, k:WIN - k] = core[k:WIN - k, k:WIN - k].astype(bool)
+    return np.packbits(m)
+
+
+def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
+           max_cached: int = 400, passes: int = STITCH_PASSES) -> None:
+    """Run stitching passes until no seam is left (resumable)."""
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    b50 = base50_dir(workdir, outdir)
+    with open(rdir / "windows.pkl", "rb") as f:
+        prep = pickle.load(f)
+    p50 = load_published(b50)
+    sdir = rdir / "stitch"
+    sdir.mkdir(exist_ok=True)
+    overrides: dict = {}
+    for k in range(1, passes + 1):
+        pdir = sdir / f"pass{k}"
+        opath = pdir / "overrides.pkl"
+        if not opath.exists():
+            g = assemble(workdir, b50, workers)
+            seams = seam_windows(g, p50, prep["index"], workers)
+            todo: dict = {}
+            for key, sites in seams.items():
+                first = dict(prep["windows"].get(key, []))
+                for i in sites:
+                    m = _margin_mask(key, p50.geometry.values[i], g.geometry.values[i])
+                    old = overrides.get(key, {}).get(i, first.get(i))
+                    if old is None or not np.array_equal(old, m):
+                        todo.setdefault(key, {})[i] = m
+            log.info("stitch pass %d: seams for %d sites in %d windows; %d windows with new margins",
+                     k, len({i for v in seams.values() for i in v}), len(seams), len(todo))
+            if not todo:
+                break
+            for key, v in todo.items():
+                overrides.setdefault(key, {}).update(v)
+            pdir.mkdir(exist_ok=True)
+            with open(pdir / "todo.pkl", "wb") as f:
+                pickle.dump(sorted(todo), f)
+            with open(opath.with_suffix(".part"), "wb") as f:
+                pickle.dump(overrides, f)
+            os.replace(opath.with_suffix(".part"), opath)
+        else:
+            with open(opath, "rb") as f:
+                overrides = pickle.load(f)
+        with open(pdir / "todo.pkl", "rb") as f:
+            todo_keys = pickle.load(f)
+        if (pdir / "done").exists():
+            continue
+        run(workdir, outdir, workers, pause, max_cached, only=todo_keys, overrides=opath, done_dir=pdir)
+        (pdir / "done").touch()
+    log.info("stitching finished")
+
 
 
 def main(argv=None) -> None:
@@ -743,7 +932,7 @@ def main(argv=None) -> None:
 
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
-    ap.add_argument("command", choices=["run", "assemble"])
+    ap.add_argument("command", choices=["run", "stitch", "assemble"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
     ap.add_argument("--workers", type=int, default=3)
@@ -756,9 +945,11 @@ def main(argv=None) -> None:
     if a.command == "run":
         only = [tuple(map(int, w.split("_"))) for w in a.windows] if a.windows else None
         run(a.workdir, a.outdir, a.workers, a.pause, a.max_cached, a.limit, only)
+    elif a.command == "stitch":
+        stitch(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     else:
         from .publish import write_refined
-        write_refined(a.workdir, a.outdir)
+        write_refined(a.workdir, a.outdir, workers=a.workers)
 
 
 if __name__ == "__main__":

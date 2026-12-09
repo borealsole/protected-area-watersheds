@@ -2,7 +2,9 @@
 
 Watersheds (upslope contributing areas) for **every Special Protection Area (SPA), Special
 Area of Conservation (SAC), Ramsar site and Site of Special Scientific Interest (SSSI) in
-England**, derived from the Ordnance Survey **Terrain 50** digital terrain model.
+England**, derived from the Ordnance Survey **Terrain 50** digital terrain model, with every
+watershed boundary in England redrawn at **1 m** from the Environment Agency's **LIDAR
+Composite DTM** (method, step 9).
 
 Each watershed is the land that drains, by overland flow, into **any part of the protected
 area polygon**, not only into one outlet point. It is unioned with the site polygon itself.
@@ -32,7 +34,7 @@ QGIS before 3.30). Both formats can also be downloaded from the [web map](#web-m
 | `site_name` | site name |
 | `ne_url` | the site's page on Natural England's [Designated Sites View](https://designatedsites.naturalengland.org.uk/) |
 | `site_area_ha` | area of the (dissolved) site polygon |
-| `site_cells` | number of 50 m DEM cells representing the site |
+| `site_cells` | number of 50 m DEM cells representing the site (steps 1–8) |
 | `clipped_cells` | site cells dropped because they only clip a passing river (see method, step 4) |
 | `estuaries` | estuaries the site covers part of, whose whole catchments are included (see method, step 7); `; `-separated, empty if none |
 | `estuary_ids` | WFD water body IDs of those estuaries |
@@ -40,9 +42,11 @@ QGIS before 3.30). Both formats can also be downloaded from the [web map](#web-m
 | `coastal_water_ids` | WFD water body IDs of those coastal water bodies |
 | `marine_areas` | OSPAR nutrient assessment units the site covers at least 1 km² of beyond the WFD coastal zone, whose whole drainage is included (step 8) |
 | `marine_area_ids` | OSPAR IDs of those units |
-| `watershed_cells` | number of land cells in the watershed (site cells included) |
+| `watershed_cells` | number of 50 m land cells in the 50 m watershed (site cells included) |
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through the near-shore sea (step 6), or added by the estuary or marine rules (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
+| `watershed_area_50m_km2` | area of the 50 m watershed before the 1 m refinement |
+| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9); `False` where it lies entirely outside the LIDAR coverage, e.g. in Wales or Scotland, or the watershed is the site itself |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
 For SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
@@ -131,6 +135,37 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
    bodies that feed that unit. 297 sites cover part of a coastal water body; offshore
    sites such as Liverpool Bay SPA or Southern North Sea SAC receive whole regional seas'
    catchments.
+9. **1 m boundaries.** Steps 1–8 give every watershed at 50 m. Its boundary is then
+   redrawn at 1 m from the Environment Agency's
+   [LIDAR Composite DTM 2022](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc),
+   while interiors, the estuary and marine rules and the links between distant areas stay
+   at 50 m ([`refine.py`](src/protected_area_watersheds/refine.py)):
+   * **Windows.** England is split into the 5 km tiles of the DTM. A tile is processed only
+     if some 50 m watershed is partly inside and partly outside it: 4,953 tiles, nearly all
+     of England's land. Each is processed with a 500 m margin (a 6 × 6 km window, 36
+     million cells).
+   * **Hydrological conditioning.** In each window, culverts and bridges are opened through
+     road and rail embankments: OpenStreetMap culvert lines (121,416 in England) and
+     watercourses under OpenStreetMap bridges (74,688 pieces) are lowered to the lower of
+     their ends, and EA River Obstacles culverts (27,697 points) are lowered across 15 m.
+     OS Open Rivers watercourses (canals excluded) are burned 5 m in. Depressions are then
+     breached and filled, and flats are routed by Priority-Flood, as in step 3. Cells at or
+     below 4 m on 50 m sea cells are treated as sea.
+   * **Shared units.** Every 1 m cell is labelled with the set of sites it drains into, one
+     bit per site, so neighbouring sites that share a divide are traced once rather than
+     once per site. A site's 1 m seeds are its polygon's cells, except that a watercourse
+     which only clips the polygon edge is dropped unless the 50 m model also drains it into
+     the site (the 1 m counterpart of step 4).
+   * **Bands.** Labels are computed at 1 m only within 100 m of a change in the 50 m
+     labels; elsewhere cells keep their 50 m label. Inside the band, a 1 m cell takes the
+     label of the place where its flow path leaves the band. Where a path leaves into
+     ground whose 50 m label disagrees with the 1 m flow there, the band is widened around
+     that point and recomputed ("leak expansion"). In tests this matched a full 1 m
+     labelling of the window cell for cell.
+   * **Assembly.** Within each tile's 5 km core, a site's watershed is replaced by its 1 m
+     cells; outside the cores it keeps the 50 m geometry. The result is unioned with the
+     site polygon and simplified with a 2 m tolerance. Land without LIDAR coverage (Wales,
+     Scotland, and a few gaps) keeps the 50 m boundary.
 
 ### Validation
 
@@ -158,6 +193,10 @@ cell's receiving water about 1 minute, testing site coverage of estuaries and co
 waters about 5 minutes, and delineating all 4,549 sites about 8 minutes. The kernels are compiled with numba. The flow grid is
 memory-mapped, so all workers share one copy, and per-worker search buffers only commit
 memory in proportion to the largest watershed.
+
+The 1 m refinement took 10.6 hours on 4 cores for England's 4,953 windows: about 30 s per
+window to condition 36 million cells and label the band, with tile downloads (about 6 s
+each) overlapping the computation. Assembly takes about 13 minutes on 4 cores.
 
 ## Web map
 
@@ -202,14 +241,30 @@ runs and must not be committed (they are git-ignored). Options include `--design
 `--estuary-min-ha`, `--no-marine` and `--simplify`; see `protected-area-watersheds --help`.
 
 The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
-`odims.ospar.org`, `api.os.uk` and the OS download host it redirects to. Tests: `pip install -e .[test] && pytest`.
+`odims.ospar.org`, `api.os.uk` and the OS download host it redirects to.
+
+The 1 m refinement (step 9) runs after that, from the same `--workdir`:
+
+```bash
+python -m protected_area_watersheds.refine run --workdir work --outdir outputs --workers 4
+python -m protected_area_watersheds.refine assemble --workdir work --outdir outputs --workers 4
+```
+
+`run` keeps a copy of the 50 m layers in `work/refine/base50`, downloads the DTM tiles one
+at a time (`--pause` seconds apart; at most `--max-cached` kept on disk, each deleted once
+its windows are done) and writes each window's result to `work/refine/pieces`. It is
+resumable: rerunning it skips finished windows. `--windows TX_TY ...` processes only the
+given tiles. `assemble` then writes the refined layers to `--outdir`. The refinement also
+reads culverts from the `overturemaps-us-west-2` S3 bucket (OpenStreetMap data in the
+Overture Maps release) and from `services3.arcgis.com` (River Obstacles).
+
+Tests: `pip install -e .[test] && pytest`.
 
 ## Caveats
 
-* These are **modelled overland-flow catchments** at 50 m resolution. They ignore
-  groundwater (important on chalk and limestone, e.g. chalk-stream SACs), sewers, artificial
-  drainage, pumping and water transfers. Small sites and divides are uncertain to about a
-  cell.
+* These are **modelled overland-flow catchments**: 50 m routing with boundaries redrawn at
+  1 m. They ignore groundwater (important on chalk and limestone, e.g. chalk-stream SACs
+  and the Morecambe Bay limestone), sewers, field drains, pumping and water transfers.
 * In the Fens and other artificially drained land, the DEM cannot represent pumped drainage.
 * **Estuaries and coasts:** where water only reaches a site across tidal water or the
   sea outside it (`via_sea = True`), it is a modelling choice whether that land belongs
@@ -235,10 +290,18 @@ The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
   Bay SPA and Solway Firth SPA (including Welsh and Scottish land draining to the same
   unit, as far as the DEM extent reaches), and 64,000 km² for Southern North Sea SAC. Use the `coastal_waters` and `marine_areas`
   columns to identify these sites, or rerun with `--no-marine`.
-* **Resolution:** 50 m divides are uncertain to about half a cell. That matters for the
-  ~2,200 sites with watersheds of 2 km² or less, but not for large catchments. See
-  [`docs/lidar_exploration.md`](docs/lidar_exploration.md) for a comparison with 1 m EA
-  LIDAR flow directions.
+* **1 m boundaries** (step 9) follow every road, railway, hedge bank and ditch that the
+  DTM shows. Where water actually passes under them through a culvert or bridge missing
+  from OpenStreetMap and River Obstacles, the 1 m divide is wrong; both sources miss many
+  small culverts, especially field drains under farm tracks. In managed wetlands, where
+  sluices and pumps decide the flow, the result can differ from reality in either
+  direction: for example, Leighton Moss SPA's watershed comes out at 12.7 km², against
+  9.8 km² in the EA's own 1 m flow model. Compare `watershed_area_km2` with
+  `watershed_area_50m_km2` to see how much 1 m changed a site; large changes on flat land
+  deserve a check. See [`docs/lidar_exploration.md`](docs/lidar_exploration.md) for the
+  tests behind the method.
+* **Outside the LIDAR coverage** (Welsh and Scottish land draining into England, and a few
+  gaps in England) boundaries stay at 50 m, uncertain to about half a cell.
 * A site bordering a large river includes that river's catchment only if site cells (cell
   centres, or narrow parts) lie on the modelled channel.
 

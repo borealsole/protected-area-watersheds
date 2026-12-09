@@ -45,13 +45,11 @@ REFINE_ATTRIBUTIONS = (
 )
 
 
-def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M) -> dict[str, Path]:
+def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
+                  workers: int = 4) -> dict[str, Path]:
     workdir, outdir = Path(workdir), Path(outdir)
     b50 = base50_dir(workdir, outdir)
-    gdf = assemble(workdir, b50)
-    if simplify > 0:
-        gdf = gdf.set_geometry(shapely.make_valid(
-            shapely.simplify(gdf.geometry.values, simplify, preserve_topology=True)))
+    gdf = assemble(workdir, b50, workers=workers, simplify=simplify)
     out = {}
     for k in LAYERS:
         src = b50 / f"{k}_watersheds.parquet"

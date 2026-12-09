@@ -435,3 +435,25 @@ def test_refine_seed_rule_keeps_rivers_the_50m_model_counts():
     assert mid_cell in s_none and mid_cell in s_all
     # an edge-only river seeds it only where the 50 m model says the land drains there
     assert edge_cell not in s_none and edge_cell in s_all
+
+
+def test_refine_seed_rule_ignores_small_watershed_blob():
+    """A tiny site's 50 m watershed covers the ground right next to it, so that
+    alone must not make a river clipping its edge count."""
+    import shapely
+
+    from protected_area_watersheds.refine import F, WIN, _site_seeds, dilate
+
+    size = WIN * F
+    bbox = (0, 0, size, size)
+    site = shapely.box(2000, 2000, 2100, 2100)
+    rivers = np.zeros((size, size), bool)
+    rivers[size - 2097, 1000:3000] = True  # brook along the northern edge, 2 km long
+    edge_cell = (size - 2097) * size + 2050
+    blob = np.zeros((WIN, WIN), bool)
+    blob[WIN - 2100 // F:WIN - 2000 // F, 2000 // F:2100 // F] = True
+    blob = dilate(blob, 2)  # the site plus 100 m around it
+    upstream = blob.copy()
+    upstream[WIN - 2100 // F:WIN - 2050 // F, 1000 // F:2100 // F] = True  # brook west of it too
+    assert edge_cell not in set(_site_seeds(site, bbox, rivers, blob).tolist())
+    assert edge_cell in set(_site_seeds(site, bbox, rivers, upstream).tolist())
