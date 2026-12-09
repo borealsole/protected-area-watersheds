@@ -360,3 +360,15 @@ def test_dtm_breaching_cuts_thin_embankment_instead_of_distant_spill():
     assert exit_col(dirs_breach, 10, 20) == 40  # the hollow drains east through the embankment
     assert exit_col(dirs_fill, 10, 20) == 0  # filling alone sends it west over the sill
     assert stats["breached"] == 1
+
+
+def test_dtm_open_sea_mask_stops_at_sea_wall():
+    from protected_area_watersheds.lidar_dtm import mask_open_sea
+
+    z = np.full((10, 12), 10.0, np.float32)
+    z[:, :4] = 1.0  # intertidal sand against the west edge
+    z[:, 4] = 8.0  # sea wall
+    z[3:7, 5:9] = 2.0  # reclaimed moss behind the wall, below high water
+    n = mask_open_sea(z.ravel(), 10, 12, np.float32(4.0))
+    assert n == 40
+    assert np.isnan(z[:, :4]).all() and (z[3:7, 5:9] == 2.0).all()

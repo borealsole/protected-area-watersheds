@@ -37,6 +37,7 @@ VARIANTS = {
     "fill": dict(burn=False, breach=False),
     "burn+fill": dict(burn=True, breach=False),
     "burn+breach+fill": dict(burn=True, breach=True),
+    "coast+burn+breach+fill": dict(burn=True, breach=True, sea_level=4.0),
 }
 BURN_DEPTH = 5.0
 
@@ -81,13 +82,16 @@ def main() -> None:
 
     dtm = SurveyTiles(out_dir, max_requests=args.max_requests).window(WINDOW)
     rivers = river_mask(W, WINDOW, (nr1, nc1), ctx["transform"])
-    summary = {"ea_grid": sum_ea, "dtm_nodata_pct": round(100 * float(np.isnan(dtm).mean()), 2)}
+    summary = {"ea_grid": sum_ea, "dtm_nodata_pct": round(100 * float(np.isnan(dtm).mean()), 2),
+               "ea_no_direction_pct": round(100 * float((ea >= 8).mean()), 1)}
     rows = {}
     for name, v in VARIANTS.items():
         t = time.time()
-        dirs, stats = condition(dtm.copy(), rivers if v["burn"] else None, BURN_DEPTH, breach=v["breach"])
+        dirs, stats = condition(dtm.copy(), rivers if v["burn"] else None, BURN_DEPTH, breach=v["breach"],
+                                sea_level=v.get("sea_level"))
         dirs = dirs.ravel()
         both = (dirs < 8) & (ea < 8)
+        stats["dtm_no_direction_pct"] = round(100 * float((dirs >= 8).mean()), 1)
         stats["same_direction_as_ea_pct"] = round(100 * float((dirs[both] == ea[both]).mean()), 1)
         ref_v, _, sum_v = run_bands(ctx, dirs, bands=(100,))
         stats["bands"] = sum_v["band_100"]

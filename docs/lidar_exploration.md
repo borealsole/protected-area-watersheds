@@ -237,3 +237,123 @@ underground, which neither resolution represents.)
   the request-limited EA service.
 * Treat a site's own boundary and low-relief divides as the first priority,
   since that is where the differences above arise.
+
+## The same prototype from the OGL LIDAR Composite DTM
+
+[`lidar_dtm.py`](../src/protected_area_watersheds/lidar_dtm.py) derives 1 m flow
+directions from the EA's
+[LIDAR Composite DTM 2022 (1 m)](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc),
+which is published under the **Open Government Licence**.
+[`scripts/compare_dtm_flow.py`](../scripts/compare_dtm_flow.py) runs the band
+prototype on the result and compares it with the EA flow direction grid in the
+same Leighton Moss window.
+
+### Access
+
+The DTM's public WCS rate-limits this cloud environment's shared address after
+a few requests ("too many requests", even after minutes of back-off). The EA
+survey download service works well instead. It offers the same search the
+download page uses (`/tiles/collections/survey/search`, with a WGS84 polygon)
+and 5 km GeoTIFF tiles. The window needed **6 tiles**, 25–55 MB each as zip
+files, in 7 requests made 30 s apart. One tile returned 404 at first ("may
+take a couple of minutes while the data is prepared") and succeeded on retry.
+
+### Hydrological pre-processing
+
+1. **No-data:** enclosed holes are filled with their rim minimum. No-data at
+   the window edge stays an outlet.
+2. **Coast:** ground at or below mean high water (4 m OD here) that is
+   connected to the window edge through such ground becomes sea, i.e. an
+   outlet. Land behind sea walls is kept. The EA grid is masked the same way:
+   it has no direction for 29.6% of this window (Morecambe Bay); the DTM after
+   this step has none for 27.5%.
+3. **Stream burning:** OS Open Rivers (canals excluded) is lowered by 5 m, on
+   a 1 m line drawn through every cell it touches. This carries mapped rivers
+   through bridges and culverts.
+4. **Breaching:** a single fill finds the depressions; 37,000 of them are at
+   least 5 cm deep. From the lowest cell of each, a least-cost (Dijkstra)
+   search can cross the depression floor freely. It cuts through at most
+   30 cells, at most 3 m above the pit, to lower ground; 92% of the
+   depressions were breached. Shallower pits (about 1.1 million, mostly survey
+   noise) are left to the fill.
+5. **Fill and route:** the same Priority-Flood as the 50 m pipeline, then
+   steepest-descent D8.
+
+Conditioning the 80 million cells took 45–60 s.
+`test_dtm_breaching_cuts_thin_embankment_instead_of_distant_spill` checks that
+breaching opens a thin embankment that filling would overflow far away.
+
+### Results
+
+| Conditioning | Same D8 direction as EA grid | Median site IoU vs EA grid | Area-weighted IoU | 1 m data read by band method |
+|---|---|---|---|---|
+| fill only | 79.9% | 0.998 | 0.57 | 45% |
+| + burn OS Open Rivers | 85.5% | 0.998 | 0.76 | 35% |
+| + breach | 84.7% | 0.984 | 0.75 | 35% |
+| + coast (full pre-processing) | 84.9% | 0.984 | 0.75 | 34% |
+| *50 m published watersheds* | – | *0.859* | *0.87* | – |
+
+The band method reproduced the full 1 m labelling exactly (0 differing cells
+for the 19 sites) with every variant.
+
+| Site | EA grid km² | DTM, full pre-processing km² | IoU |
+|---|---|---|---|
+| Leighton Moss (Ramsar, SPA, SSSI) | 9.84 | 5.96 | 0.59 |
+| Hawes Water SSSI | 10.44 | 12.39 | 0.82 |
+| Coldwell Farm Pasture SSSI | 8.31 | 8.18 | 0.98 |
+| Hale Moss Caves SSSI | 3.31 | 3.20 | 0.96 |
+| Jack Scout SSSI (coast) | 0.27 | 0.27 | 0.98 |
+| 12 other SSSIs | | | 0.95–1.00 |
+
+* **Over most ground the DTM route reproduces the EA product.** For 14 of the
+  17 distinct watersheds the IoU is 0.95–1.00, so the EA grid is evidently
+  derived from the same DTM.
+* **Stream burning is essential.** Without it, a valley-floor road or field
+  bank diverts whole sub-catchments: Hale Moss Caves fell to IoU 0.26 and
+  Coldwell Farm Pasture to 0.64.
+* **The coast step matters for shore sites.** Jack Scout rose from 0.79 to
+  0.98.
+* **Breaching changed little here.** The important crossings are on mapped
+  rivers, which burning already opens.
+* **One disagreement remains, and it is about culverts.** The EA grid drains
+  the Hawes Water valley (about 4 km² around E347500 N476400) south into
+  Leighton Moss. Its flow path crosses a ridge 4.3 m above the valley floor
+  at E347642 N475349, beside Silverdale station: almost certainly the railway
+  embankment, with a culvert under it. No OS Open Rivers watercourse is mapped
+  there. The DTM therefore spills the valley north-west, along the railway, to
+  Silverdale Moss. Even allowing 5 m-deep breaches gives the same answer,
+  because the north-western route is the cheaper cut. The EA product
+  evidently encodes culverts or drains that the open data lack. Here it is
+  probably right, though that needs local confirmation.
+
+### Recommendation for a full run
+
+**Use the OGL LIDAR Composite DTM with the full pre-processing, inside the
+shared-unit band framework, and add culvert data where it can be licensed.**
+
+| | EA flow direction grid | OGL DTM + pre-processing |
+|---|---|---|
+| Licence | All rights reserved: outputs cannot be published without EA permission | OGL: outputs can be published, like the existing ones |
+| Access | Private endpoint, low capacity, must not be loaded | Public tile download (5 km tiles, ~5,300 for England); bulk extracts can also be requested offline from the EA |
+| Culverts and drains | Included (better in drained lowlands, e.g. Leighton Moss) | Only OS Open Rivers crossings; unmapped culverts need extra data |
+| Control and reproducibility | Method undocumented, fixed | Every step in this repository and tunable; reproducible from open data |
+| Agreement | Reference | Median IoU 0.98; 14 of 17 watersheds ≥ 0.95 |
+| Compute | None | About 1 min per 80 km² window on one core; about 1,700 windows for England, so roughly 10 h on 4 cores |
+
+For the full run:
+
+1. Download each 5 km tile once (politely, cached), or ask the EA for a bulk
+   extract. Because a 5 km tile almost always contains some divide, the band
+   method saves computation and storage rather than downloads.
+2. Condition overlapping windows with a margin, for example 1 km, so that
+   depressions and breaches are not cut at window edges. Keep the 50 m model
+   for connections between windows, which the band method already relies on.
+3. Add culverts at least where flow crosses railway and road embankments in
+   low-lying land. Two sources are plausible: the EA's Detailed River Network,
+   if its licence allows publication, or OpenStreetMap culverts (ODbL, which
+   would add attribution and share-alike conditions). The EA flow grid could
+   also be used **as a check**, without publishing anything derived from it:
+   where the two disagree by more than a threshold, the site is flagged for
+   review. At Leighton Moss that would have flagged exactly the culvert above.
+4. Refine first the small and lowland sites, where 1 m changes the answer.
+   Large catchments can stay at 50 m with refined edges.

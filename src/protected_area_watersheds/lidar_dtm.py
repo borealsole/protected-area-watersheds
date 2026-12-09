@@ -5,10 +5,13 @@ Licence.  This module downloads its 5 km tiles from the EA survey download
 service (politely: one request at a time, spaced out, with long back-off when
 the service is busy, and cached), and conditions it hydrologically:
 
-1. **No-data.** Cells without data that touch the window edge (sea, outside
-   the survey) stay no-data and act as outlets.  Enclosed holes (e.g. water
-   surfaces without LIDAR returns) are filled with the lowest elevation on
-   their rim, so water crosses them instead of vanishing.
+1. **No-data and sea.** Cells without data that touch the window edge (sea,
+   outside the survey) stay no-data and act as outlets.  Enclosed holes (e.g.
+   water surfaces without LIDAR returns) are filled with the lowest elevation
+   on their rim, so water crosses them instead of vanishing.  Optionally,
+   ground at or below ``sea_level`` (e.g. mean high water) connected to the
+   window edge through such ground is open sea or intertidal flats and
+   becomes an outlet too; land behind sea walls is kept.
 2. **Stream burning.** OS Open Rivers watercourses (canals excluded) are
    lowered by ``burn_depth``.  This carries mapped rivers through bridges and
    culverts, which the bare-earth DTM shows as embankments.
@@ -187,6 +190,44 @@ def fill_enclosed_nodata(z, nrows, ncols):
                 z[queue[t]] = rim
             filled += count
     return filled
+
+
+@njit(cache=True)
+def mask_open_sea(z, nrows, ncols, sea_level):
+    """Set to NaN every cell at or below ``sea_level`` connected (8-way, through
+    such cells) to the window edge: open sea and intertidal flats, which act
+    as outlets.  Land behind sea walls stays.  Returns the number of cells.
+    """
+    n = z.size
+    mark = np.zeros(n, np.uint8)
+    queue = np.empty(n, np.int32)
+    count = 0
+    for i in range(n):
+        r = i // ncols
+        c = i - r * ncols
+        if (r == 0 or c == 0 or r == nrows - 1 or c == ncols - 1) and z[i] <= sea_level:
+            mark[i] = 1
+            queue[count] = i
+            count += 1
+    head = 0
+    while head < count:
+        i = queue[head]
+        head += 1
+        r = i // ncols
+        c = i - r * ncols
+        for k in range(8):
+            rr = r + DROW[k]
+            cc = c + DCOL[k]
+            if rr < 0 or cc < 0 or rr >= nrows or cc >= ncols:
+                continue
+            j = rr * ncols + cc
+            if mark[j] == 0 and z[j] <= sea_level:
+                mark[j] = 1
+                queue[count] = j
+                count += 1
+    for t in range(count):
+        z[queue[t]] = np.nan
+    return count
 
 
 @njit(cache=True)
@@ -370,7 +411,7 @@ def breach_pits(z, nrows, ncols, pits, max_dist, max_depth, eps, max_visit=250_0
 
 def condition(z: np.ndarray, river_mask: np.ndarray | None = None, burn_depth: float = 5.0,
               breach: bool = True, max_dist: int = 30, max_depth: float = 3.0,
-              min_depth: float = 0.05) -> tuple[np.ndarray, dict]:
+              min_depth: float = 0.05, sea_level: float | None = None) -> tuple[np.ndarray, dict]:
     """Hydrologically condition a 1 m DTM window and return (D8 directions, stats).
 
     ``z`` is modified in place.  Breaching starts from the lowest cell of
@@ -382,6 +423,8 @@ def condition(z: np.ndarray, river_mask: np.ndarray | None = None, burn_depth: f
     stats = {}
     t = time.time()
     stats["nodata_filled_cells"] = int(fill_enclosed_nodata(zf, nrows, ncols))
+    if sea_level is not None:
+        stats["sea_cells"] = int(mask_open_sea(zf, nrows, ncols, np.float32(sea_level)))
     if river_mask is not None:
         sel = river_mask.reshape(-1) & np.isfinite(zf)
         zf[sel] -= np.float32(burn_depth)
