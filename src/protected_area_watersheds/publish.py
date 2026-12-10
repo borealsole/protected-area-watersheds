@@ -80,8 +80,47 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         })
         path = outdir / f"{k}_watersheds.parquet"
         _write_geoparquet(g, path, md)
-        _write_geopackage(g, path.with_suffix(".gpkg"), f"{k}_watersheds", md)
+        path.with_suffix(".gpkg").unlink(missing_ok=True)  # stale 50 m copy; see write_geopackages
         out[k] = path
-        log.info("wrote %s: %d watersheds, %d refined; %.1f MB parquet, %.1f MB gpkg", path.name, len(g),
-                 int(g.lidar_1m.sum()), path.stat().st_size / 1e6, path.with_suffix(".gpkg").stat().st_size / 1e6)
+        log.info("wrote %s: %d watersheds, %d refined; %.1f MB", path.name, len(g),
+                 int(g.lidar_1m.sum()), path.stat().st_size / 1e6)
     return out
+
+
+def write_geopackages(outdir: Path, dest: Path | None = None) -> list[Path]:
+    """Write a GeoPackage copy of each GeoParquet layer in ``outdir`` (into ``dest``).
+
+    The 1 m GeoPackages are too large to keep in git (over GitHub's 100 MB file limit), so
+    only the GeoParquet files are committed and the web map build makes these copies.
+    """
+    import geopandas as gpd
+
+    outdir = Path(outdir)
+    dest = Path(dest) if dest else outdir
+    dest.mkdir(parents=True, exist_ok=True)
+    written = []
+    for src in sorted(outdir.glob("*_watersheds.parquet")):
+        md = {k.decode(): v.decode() for k, v in (pq.read_metadata(src).metadata or {}).items()
+              if k not in (b"geo", b"ARROW:schema", b"pandas")}
+        path = dest / src.with_suffix(".gpkg").name
+        _write_geopackage(gpd.read_parquet(src), path, src.stem, md)
+        log.info("wrote %s (%.1f MB)", path, path.stat().st_size / 1e6)
+        written.append(path)
+    return written
+
+
+def main(argv=None) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.publish",
+                                 description="Write GeoPackage copies of the GeoParquet outputs.")
+    ap.add_argument("command", choices=["gpkg"])
+    ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="directory of GeoParquet layers")
+    ap.add_argument("--dest", type=Path, help="where to write the GeoPackages (default: --outdir)")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    write_geopackages(a.outdir, a.dest)
+
+
+if __name__ == "__main__":
+    main()

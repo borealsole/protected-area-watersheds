@@ -16,16 +16,17 @@ area polygon**, not only into one outlet point. It is unioned with the site poly
 ## Outputs
 
 Four layers in [`outputs/`](outputs/), in British National Grid (EPSG:27700), with one row
-per site. Each is provided as **GeoParquet** (v1.1, zstd; smaller and faster) and as
+per site, as **GeoParquet** (v1.1, zstd). The [web map](#web-map) also offers each layer as a
 **GeoPackage** (identical content, for software that cannot read GeoParquet, e.g. ArcGIS or
-QGIS before 3.30). Both formats can also be downloaded from the [web map](#web-map).
+QGIS before 3.30). The GeoPackages are too large to keep in git, so the web map build makes them;
+to make them locally, run `python -m protected_area_watersheds.publish gpkg`.
 
-| GeoParquet | GeoPackage | Sites |
-|---|---|---|
-| `outputs/spa_watersheds.parquet` | `outputs/spa_watersheds.gpkg` | 88 Special Protection Areas |
-| `outputs/sac_watersheds.parquet` | `outputs/sac_watersheds.gpkg` | 260 Special Areas of Conservation |
-| `outputs/ramsar_watersheds.parquet` | `outputs/ramsar_watersheds.gpkg` | 73 Ramsar sites |
-| `outputs/sssi_watersheds.parquet` | `outputs/sssi_watersheds.gpkg` | 4,128 Sites of Special Scientific Interest |
+| File | Sites |
+|---|---|
+| `outputs/spa_watersheds.parquet` | 88 Special Protection Areas |
+| `outputs/sac_watersheds.parquet` | 260 Special Areas of Conservation |
+| `outputs/ramsar_watersheds.parquet` | 73 Ramsar sites |
+| `outputs/sssi_watersheds.parquet` | 4,128 Sites of Special Scientific Interest |
 
 | Column | Meaning |
 |---|---|

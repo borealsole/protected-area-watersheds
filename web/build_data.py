@@ -69,7 +69,8 @@ def _tiles(ws_path: Path, site_path: Path, out: Path, name: str) -> int:
     return n
 
 
-def build(outputs: Path, workdir: Path, dest: Path) -> None:
+def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = None) -> None:
+    downloads = downloads or outputs
     dest.mkdir(parents=True, exist_ok=True)
     index: dict = {"designations": [], "attribution": None, "ne_url": NE_SITE_URL}
     with tempfile.TemporaryDirectory() as tmp:
@@ -121,7 +122,8 @@ def build(outputs: Path, workdir: Path, dest: Path) -> None:
                            "coastal_waters", "marine_areas"],
                 "downloads": [
                     {"format": fmt, "href": f"downloads/{f.name}", "bytes": f.stat().st_size}
-                    for fmt, f in (("GeoParquet", pq_path), ("GeoPackage", pq_path.with_suffix(".gpkg")))
+                    for fmt, f in (("GeoParquet", downloads / pq_path.name),
+                                   ("GeoPackage", downloads / pq_path.with_suffix(".gpkg").name))
                 ],
                 "sites": rows,
             })
@@ -135,9 +137,10 @@ def main() -> None:
     p.add_argument("--outputs", type=Path, default=Path("outputs"))
     p.add_argument("--workdir", type=Path, default=Path("work"))
     p.add_argument("--dest", type=Path, default=Path("web/data"))
+    p.add_argument("--downloads", type=Path, help="directory holding the download files (default: --outputs)")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    build(a.outputs, a.workdir, a.dest)
+    build(a.outputs, a.workdir, a.dest, a.downloads)
 
 
 if __name__ == "__main__":

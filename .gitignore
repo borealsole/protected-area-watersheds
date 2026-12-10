@@ -227,7 +227,6 @@ work/
 *.npy
 *.geojson
 *.gpkg
-!outputs/*.gpkg
 *.zip
 
 # Generated web map data (built by CI from outputs/)

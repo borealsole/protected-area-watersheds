@@ -1,6 +1,6 @@
 # Licence and attribution for the output data
 
-The GeoParquet (`.parquet`) and GeoPackage (`.gpkg`) files in this directory are derived from the datasets listed below.
+The GeoParquet (`.parquet`) files in this directory, and the GeoPackage (`.gpkg`) copies made from them for the web map, are derived from the datasets listed below.
 They are published under the **Open Government Licence v3.0**
 (<https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/>),
 as the source licences require (the OSPAR data carry no copyright restriction).
