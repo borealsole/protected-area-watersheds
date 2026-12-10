@@ -457,3 +457,16 @@ def test_refine_seed_rule_ignores_small_watershed_blob():
     upstream[WIN - 2100 // F:WIN - 2050 // F, 1000 // F:2100 // F] = True  # brook west of it too
     assert edge_cell not in set(_site_seeds(site, bbox, rivers, blob).tolist())
     assert edge_cell in set(_site_seeds(site, bbox, rivers, upstream).tolist())
+
+
+def test_stitch_next_mask_breaks_cycles():
+    from protected_area_watersheds.refine import _next_mask
+
+    a = np.packbits(np.array([1, 0, 0, 0, 0, 0, 0, 0], bool))
+    b = np.packbits(np.array([0, 1, 0, 0, 0, 0, 0, 0], bool))
+    assert _next_mask(a, a, []) is None  # unchanged
+    assert _next_mask(b, a, [a]) is b  # first change is taken as is
+    # back to a mask already used: a cycle, so take the union of all seen
+    u = _next_mask(a, b, [a, b])
+    assert np.array_equal(u, a | b)
+    assert _next_mask(a, u, [a, b, u]) is None  # the union absorbs further flips

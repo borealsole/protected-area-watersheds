@@ -881,6 +881,23 @@ def _margin_mask(key, p50_geom, geom) -> np.ndarray:
     return np.packbits(m)
 
 
+def _next_mask(m: np.ndarray, old, seen: list) -> np.ndarray | None:
+    """The margin mask to use next for one site in one window, or None to keep ``old``.
+
+    Neighbouring windows can depend on each other (each includes ground because the
+    other's margin does) and then flip between two states from pass to pass.  A mask
+    that was already used before is the sign of such a cycle: use the union of every
+    mask seen instead, which only grows and so ends the cycle (erring towards inclusion).
+    """
+    if old is not None and np.array_equal(old, m):
+        return None
+    if any(np.array_equal(m, x) for x in seen):
+        m = np.bitwise_or.reduce([m, *seen])
+        if old is not None and np.array_equal(old, m):
+            return None
+    return m
+
+
 def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
            max_cached: int = 400, passes: int = STITCH_PASSES, redo=()) -> None:
     """Run stitching passes until no seam is left (resumable).
@@ -897,6 +914,15 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
     sdir = rdir / "stitch"
     sdir.mkdir(exist_ok=True)
     overrides: dict = {}
+    seen: dict = {}  # (window, site) -> every margin mask used so far
+
+    def remember(over):
+        for key, v in over.items():
+            for i, m in v.items():
+                lst = seen.setdefault((key, i), [])
+                if not any(np.array_equal(m, x) for x in lst):
+                    lst.append(m)
+
     for k in range(1, passes + 1):
         pdir = sdir / f"pass{k}"
         opath = pdir / "overrides.pkl"
@@ -904,15 +930,20 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
             g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M)
             seams = seam_windows(g, p50, prep["index"], workers)
             todo: dict = {}
+            damped = 0
             for key, sites in seams.items():
                 first = dict(prep["windows"].get(key, []))
                 for i in sites:
                     m = _margin_mask(key, p50.geometry.values[i], g.geometry.values[i])
                     old = overrides.get(key, {}).get(i, first.get(i))
-                    if old is None or not np.array_equal(old, m):
-                        todo.setdefault(key, {})[i] = m
-            log.info("stitch pass %d: seams for %d sites in %d windows; %d windows with new margins",
-                     k, len({i for v in seams.values() for i in v}), len(seams), len(todo))
+                    hist = seen.get((key, i), []) + ([first[i]] if i in first else [])
+                    new = _next_mask(m, old, hist)
+                    if new is not None:
+                        damped += new is not m
+                        todo.setdefault(key, {})[i] = new
+            log.info("stitch pass %d: seams for %d sites in %d windows; %d windows with new margins "
+                     "(%d cycling masks merged)", k, len({i for v in seams.values() for i in v}),
+                     len(seams), len(todo), damped)
             if k == 1:
                 for key in redo:
                     todo.setdefault(tuple(key), {})
@@ -920,6 +951,7 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
                 break
             for key, v in todo.items():
                 overrides.setdefault(key, {}).update(v)
+            remember(overrides)
             pdir.mkdir(exist_ok=True)
             with open(pdir / "todo.pkl", "wb") as f:
                 pickle.dump(sorted(todo), f)
@@ -929,6 +961,7 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
         else:
             with open(opath, "rb") as f:
                 overrides = pickle.load(f)
+            remember(overrides)
         with open(pdir / "todo.pkl", "rb") as f:
             todo_keys = pickle.load(f)
         if (pdir / "done").exists():
