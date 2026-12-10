@@ -811,8 +811,8 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
 # margin, and reprocesses them; passes repeat until no seam is left.
 
 SEAM_MIN_M = 10.0
+STITCH_SIMPLIFY_M = 1.0  # keeps tile-line edges straight, saves memory
 STITCH_PASSES = 8
-_S: dict = {}
 
 
 def _tile_edges(tiles) -> tuple[list, list]:
@@ -831,14 +831,12 @@ def _tile_edges(tiles) -> tuple[list, list]:
     return geoms, sides
 
 
-def _seams_site(i: int) -> list:
-    """Windows on either side of each seam of site ``i``: boundary of the assembled
+def _seams_site(args) -> list:
+    """Windows on either side of each seam of one site: boundary of its assembled
     watershed along an edge of a tile refined for it, not shared with the 50 m one."""
-    tiles = _S["windows"].get(i)
-    if not tiles:
-        return []
-    b = shapely.difference(shapely.boundary(_S["geoms"][i]),
-                           shapely.buffer(shapely.boundary(_S["p50"][i]), 0.1))
+    i, geom, p50, tiles, index = args
+    b = shapely.difference(shapely.boundary(shapely.from_wkb(geom)),
+                           shapely.buffer(shapely.boundary(shapely.from_wkb(p50)), 0.1))
     if b.is_empty:
         return []
     geoms, sides = _tile_edges(tiles)
@@ -846,20 +844,27 @@ def _seams_site(i: int) -> list:
     out = set()
     for j in tree.query(b):
         if shapely.length(shapely.intersection(b, geoms[j])) > SEAM_MIN_M:
-            out.update(t for t in sides[j] if t in _S["index"])
+            out.update(t for t in sides[j] if t in index)
     return [(t, i) for t in out]
 
 
 def seam_windows(assembled: gpd.GeoDataFrame, p50: gpd.GeoDataFrame, index, workers: int = 4) -> dict:
     """``{window: {site, ...}}`` for every seam of the assembled watersheds."""
-    _S.update(geoms=assembled.geometry.values, p50=p50.geometry.values,
-              windows=assembled.attrs["windows"], index=set(index))
+    wins = assembled.attrs["windows"]
+    g, p = assembled.geometry.values, p50.geometry.values
+
+    def tasks():
+        for i, tiles in wins.items():
+            near = {(tx + dx, ty + dy) for tx, ty in tiles for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+            yield i, shapely.to_wkb(g[i]), shapely.to_wkb(p[i]), tiles, near & index
+
+    index = set(index)
     out: dict = {}
-    with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
-        for pairs in ex.map(_seams_site, range(len(assembled)), chunksize=16):
+    # forkserver and per-site arguments: the parent holds every geometry
+    with ProcessPoolExecutor(workers, mp_context=get_context("forkserver")) as ex:
+        for pairs in ex.map(_seams_site, tasks(), chunksize=8):
             for t, i in pairs:
                 out.setdefault(t, set()).add(i)
-    _S.clear()
     return out
 
 
@@ -896,7 +901,7 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
         pdir = sdir / f"pass{k}"
         opath = pdir / "overrides.pkl"
         if not opath.exists():
-            g = assemble(workdir, b50, workers)
+            g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M)
             seams = seam_windows(g, p50, prep["index"], workers)
             todo: dict = {}
             for key, sites in seams.items():
