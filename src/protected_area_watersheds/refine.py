@@ -38,6 +38,7 @@ kept.  Nothing here needs the private EA flow grid.
 from __future__ import annotations
 
 import json
+import gc
 import logging
 import os
 import pickle
@@ -952,6 +953,8 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
             for key, v in todo.items():
                 overrides.setdefault(key, {}).update(v)
             remember(overrides)
+            del g, seams  # the assembled layers take ~11 GB; free them before the workers start
+            gc.collect()
             pdir.mkdir(exist_ok=True)
             with open(pdir / "todo.pkl", "wb") as f:
                 pickle.dump(sorted(todo), f)
