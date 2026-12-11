@@ -60,7 +60,7 @@ def _init_worker(grids: dict, grid: Grid, simplify: float, reach_m: float = 0.0)
     _NOBLOCK = np.zeros(n, dtype=np.uint8)
     _VISITED = np.zeros(n, dtype=np.uint8)
     _QUEUE = np.empty(n, dtype=np.int32)
-    _DIST = np.full(n, -1, dtype=np.int32)
+    _DIST = np.zeros(n, dtype=np.int32)
     _SIMPLIFY = simplify
     _REACH = round(5 * reach_m / grid.cellsize)
 

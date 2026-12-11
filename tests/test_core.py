@@ -195,11 +195,11 @@ def _two_inlets():
 def _plume_trace(route, water, n, site, reach):
     from protected_area_watersheds.plume import near_water
 
-    dist = np.full(n * n, -1, np.int32)
+    dist = np.zeros(n * n, np.int32)
     queue = np.empty(n * n, np.int32)
     site = np.asarray(site, np.int64)
     near = near_water(site, water, n, n, reach, dist, queue)
-    assert (dist == -1).all(), "work buffer must be reset"
+    assert not dist.any(), "work buffer must be reset"
     seeds = np.union1d(site, near)
     return _upstream(route.reshape(n, n), seeds)
 

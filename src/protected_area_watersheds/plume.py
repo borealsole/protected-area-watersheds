@@ -214,22 +214,21 @@ def near_water(cells, water, nrows, ncols, radius, dist, queue):
     """Water cells within ``radius`` (5-7 chamfer units, through water) of the water
     cells among ``cells``.
 
-    ``dist`` (int32, all ``-1`` on entry) and ``queue`` (int32, one slot per grid cell)
-    are caller-owned work buffers; ``dist`` is reset on return.
+    ``dist`` (int32, all zero on entry; it holds distance + 1) and ``queue`` (int32,
+    one slot per grid cell) are caller-owned work buffers; ``dist`` is reset on return.
+    Zero-filled buffers cost no memory until used.
     """
     count = 0
     for t in range(cells.size):
         i = cells[t]
-        if water[i] == 1 and dist[i] < 0:
-            dist[i] = 0
+        if water[i] == 1 and dist[i] == 0:
+            dist[i] = 1
             queue[count] = i
             count += 1
     # label-correcting search: a cell is queued again when its distance improves
     head = 0
-    n = queue.size
-    seen = count
-    while head != count:
-        i = queue[head % n]
+    while head < count:
+        i = queue[head]
         head += 1
         di = dist[i]
         r = i // ncols
@@ -243,20 +242,18 @@ def near_water(cells, water, nrows, ncols, radius, dist, queue):
             if water[j] == 0:
                 continue
             nd = di + (5 if k % 2 == 0 else 7)
-            if nd > radius or (dist[j] >= 0 and nd >= dist[j]):
+            if nd > radius + 1 or (dist[j] > 0 and nd >= dist[j]):
                 continue
-            if dist[j] < 0:
-                seen += 1
             dist[j] = nd
-            queue[count % n] = j
+            queue[count] = j
             count += 1
-    # collect the cells reached and reset the buffer
-    out = np.empty(seen, dtype=np.int64)
+    # collect the cells reached (each once) and reset the buffer
+    out = np.empty(count, dtype=np.int64)
     t = 0
-    for q in range(max(0, count - n), count):
-        i = queue[q % n]
-        if dist[i] >= 0:
+    for q in range(count):
+        i = queue[q]
+        if dist[i] > 0:
             out[t] = i
             t += 1
-            dist[i] = -1
+            dist[i] = 0
     return out[:t]
