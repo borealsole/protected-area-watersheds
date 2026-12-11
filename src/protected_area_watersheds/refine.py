@@ -756,24 +756,54 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
 _A: dict = {}
 
 
-def _assemble_site(i: int) -> tuple[int, bytes]:
-    """Worker: 50 m watershed outside the refined cores, plus the 1 m pieces and the site."""
+def _seam_length(g, p50, windows) -> float:
+    """Length of the boundary of ``g`` lying along edges of the given tiles but not on the
+    boundary of the 50 m watershed ``p50``: where neighbouring 1 m windows disagree."""
+    b = shapely.difference(shapely.boundary(g), shapely.buffer(shapely.boundary(p50), 0.1))
+    if b.is_empty:
+        return 0.0
+    edges, _ = _tile_edges(windows)
+    lengths = shapely.length(shapely.intersection(b, edges))
+    return float(lengths[lengths > SEAM_MIN_M].sum())
+
+
+def _assemble_site(i: int) -> tuple[int, bytes, float, bool]:
+    """Worker: 50 m watershed outside the refined cores, plus the 1 m pieces and the site.
+
+    With ``_A["fallback"]``, a watershed whose 1 m pieces still disagree along tile edges
+    (see :data:`FALLBACK_SEAM_M`) keeps its 50 m geometry instead.
+    """
     p50, site, windows, wkbs = _A["p50"][i], _A["sites"][i], *_A["parts"][i]
     cores = shapely.union_all([shapely.box(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
                                for tx, ty in windows])
     pieces = shapely.union_all([g for g in shapely.from_wkb(wkbs) if not g.is_empty])
     g = shapely.union_all([shapely.difference(p50, cores), pieces, site])
+    seam, fell_back = 0.0, False
+    if _A.get("fallback"):
+        seam = _seam_length(g, p50, set(windows))
+        if seam > FALLBACK_SEAM_M[1] or (seam > FALLBACK_SEAM_M[0]
+                                         and seam > FALLBACK_SEAM_SHARE * shapely.length(shapely.boundary(g))):
+            g, fell_back = shapely.union(p50, site), True
     if _A["simplify"] > 0:
-        g = shapely.simplify(g, _A["simplify"], preserve_topology=True)
-    return i, shapely.to_wkb(shapely.make_valid(g))
+        # simplifying can cut corners off a small site; add it back
+        g = shapely.union(shapely.simplify(g, _A["simplify"], preserve_topology=True), site)
+    return i, shapely.to_wkb(shapely.make_valid(g)), seam, fell_back
 
 
-def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.0) -> gpd.GeoDataFrame:
+# A refined watershed keeps its 50 m geometry if its seams total more than the second
+# length, or more than the first and FALLBACK_SEAM_SHARE of its perimeter.
+FALLBACK_SEAM_M = (250.0, 2000.0)
+FALLBACK_SEAM_SHARE = 0.01
+
+
+def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.0,
+             fallback: bool = False) -> gpd.GeoDataFrame:
     """Combine the 50 m watersheds with the 1 m pieces, one site per task in parallel.
 
     Outside the cores of the windows that refined a site, its watershed keeps the 50 m
     geometry; inside them it is replaced by the 1 m pieces. ``simplify`` (metres) is applied
-    to each assembled geometry.
+    to each assembled geometry. With ``fallback``, watersheds whose 1 m pieces still
+    disagree along tile edges keep their 50 m geometry (columns ``seam_m``, ``seam_fallback``).
     """
     rdir = Path(workdir) / "refine"
     pub = base_layer(workdir, outdir)
@@ -789,25 +819,35 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
             wk.append(w)
     log.info("%d pieces from %d windows for %d sites", sum(len(v[0]) for v in parts.values()),
              len(files), len(parts))
-    _A.update(p50=pub.geometry.values, sites=sites.geometry.values, parts=parts, simplify=simplify)
+    _A.update(p50=pub.geometry.values, sites=sites.geometry.values, parts=parts, simplify=simplify,
+              fallback=fallback)
     geoms = list(pub.geometry.values)
     if simplify > 0:
         rest = [i for i in range(len(pub)) if i not in parts]
-        geoms_rest = shapely.make_valid(shapely.simplify(pub.geometry.values[rest], simplify,
-                                                         preserve_topology=True))
+        geoms_rest = shapely.make_valid(shapely.union(
+            shapely.simplify(pub.geometry.values[rest], simplify, preserve_topology=True),
+            sites.geometry.values[rest]))
         for i, g in zip(rest, geoms_rest):
             geoms[i] = g
     order = sorted(parts, key=lambda i: -sum(len(w) for w in parts[i][1]))
+    seam = np.zeros(len(pub))
+    fell_back = np.zeros(len(pub), bool)
     t0 = time.time()
     # fork: workers read the pieces from the parent's memory instead of receiving copies
     with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
-        for n, (i, wkb) in enumerate(ex.map(_assemble_site, order, chunksize=1), 1):
+        for n, (i, wkb, sm, fb) in enumerate(ex.map(_assemble_site, order, chunksize=1), 1):
             geoms[i] = shapely.from_wkb(wkb)
+            seam[i], fell_back[i] = sm, fb
             if n % 250 == 0 or n == len(order):
                 log.info("assembled %d / %d refined sites (%.0f s)", n, len(order), time.time() - t0)
     _A.clear()
     out = pub.copy()
     out["refined_windows"] = [len(parts[i][0]) if i in parts else 0 for i in range(len(pub))]
+    if fallback:
+        out["seam_m"] = np.round(seam, 1)
+        out["seam_fallback"] = fell_back
+        log.info("%d watersheds kept their 50 m geometry (seams); %d have shorter seams",
+                 int(fell_back.sum()), int(((seam > 0) & ~fell_back).sum()))
     out = out.set_geometry(gpd.GeoSeries(geoms, crs=27700))
     out.attrs["windows"] = {i: set(v[0]) for i, v in parts.items()}
     return out

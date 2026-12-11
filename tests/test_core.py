@@ -470,3 +470,15 @@ def test_stitch_next_mask_breaks_cycles():
     u = _next_mask(a, b, [a, b])
     assert np.array_equal(u, a | b)
     assert _next_mask(a, u, [a, b, u]) is None  # the union absorbs further flips
+
+
+def test_seam_length_counts_only_tile_edges_off_the_50m_boundary():
+    import shapely
+
+    from protected_area_watersheds.refine import TILE, _seam_length
+
+    p50 = shapely.box(0, 0, 2 * TILE, TILE)
+    # the 1 m answer stops at the edge between tiles (0, 0) and (1, 0): a seam of one tile height
+    g = shapely.box(0, 0, TILE, TILE)
+    assert abs(_seam_length(g, p50, {(0, 0), (1, 0)}) - TILE) < 1
+    assert _seam_length(p50, p50, {(0, 0), (1, 0)}) == 0

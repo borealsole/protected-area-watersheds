@@ -17,6 +17,8 @@ from .pipeline import _write_geopackage, _write_geoparquet
 from .refine import (
     BAND_M,
     BURN_DEPTH,
+    FALLBACK_SEAM_M,
+    FALLBACK_SEAM_SHARE,
     LAYERS,
     MARGIN,
     SEA_LEVEL,
@@ -49,7 +51,7 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                   workers: int = 4) -> dict[str, Path]:
     workdir, outdir = Path(workdir), Path(outdir)
     b50 = base50_dir(workdir, outdir)
-    gdf = assemble(workdir, b50, workers=workers, simplify=simplify)
+    gdf = assemble(workdir, b50, workers=workers, simplify=simplify, fallback=True)
     out = {}
     for k in LAYERS:
         src = b50 / f"{k}_watersheds.parquet"
@@ -59,7 +61,8 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         g.attrs = {}  # assemble() keeps each site's windows there; not for the file
         g["watershed_area_50m_km2"] = g["watershed_area_km2"]
         g["watershed_area_km2"] = np.round(shapely.area(g.geometry.values) / 1e6, 4)
-        g["lidar_1m"] = g.pop("refined_windows") > 0
+        g["lidar_1m"] = (g.pop("refined_windows") > 0) & ~g.pop("seam_fallback")
+        g = g.drop(columns=["seam_m"])
         cols = [c for c in g.columns if c != "geometry"]
         cols.insert(cols.index("watershed_area_km2") + 1, cols.pop(cols.index("watershed_area_50m_km2")))
         g = g[cols + ["geometry"]]
@@ -67,7 +70,9 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         proc.update({"package": f"protected-area-watersheds {__version__}",
                      "refine_1m": {"tile_m": TILE, "margin_m": MARGIN, "band_m": BAND_M,
                                    "sea_level_m": SEA_LEVEL, "burn_depth_m": BURN_DEPTH,
-                                   "breach": True, "simplify_m": simplify}})
+                                   "breach": True, "simplify_m": simplify,
+                                   "fallback_seam_m": list(FALLBACK_SEAM_M),
+                                   "fallback_seam_share": FALLBACK_SEAM_SHARE}})
         md.update({
             "description": (md["description"].replace(
                 "(by D8 overland flow on OS Terrain 50)",
