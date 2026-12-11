@@ -1237,6 +1237,31 @@ def rebase(workdir: Path, outdir: Path) -> int:
 # differs from the old base; pieces elsewhere stay valid, or are dropped where
 # the window now lies wholly inside or outside the watershed.
 
+class _SiteRaster:
+    """A geometry rasterised once on the 50 m grid; window masks are then slices of it."""
+
+    def __init__(self, geom):
+        x0, y0, x1, y1 = geom.bounds
+        self.c0 = int(x0 // CELL) - 1
+        self.r0 = int((GRID_N * CELL - y1) // CELL) - 1
+        nc = int(x1 // CELL) + 2 - self.c0
+        nr = int((GRID_N * CELL - y0) // CELL) + 2 - self.r0
+        tr = from_origin(self.c0 * CELL, GRID_N * CELL - self.r0 * CELL, CELL, CELL)
+        self.a = features.rasterize([(geom, 1)], out_shape=(nr, nc), transform=tr, dtype=np.uint8)
+
+    def window(self, key) -> np.ndarray:
+        tx, ty = key
+        wc0 = (tx * TILE - MARGIN) // CELL
+        wr0 = GRID_N - (ty * TILE + TILE + MARGIN) // CELL
+        m = np.zeros((WIN, WIN), np.uint8)
+        r0, c0 = max(wr0, self.r0), max(wc0, self.c0)
+        r1 = min(wr0 + WIN, self.r0 + self.a.shape[0])
+        c1 = min(wc0 + WIN, self.c0 + self.a.shape[1])
+        if r1 > r0 and c1 > c0:
+            m[r0 - wr0:r1 - wr0, c0 - wc0:c1 - wc0] = self.a[r0 - self.r0:r1 - self.r0, c0 - self.c0:c1 - self.c0]
+        return np.packbits(m.astype(bool))
+
+
 def _differs(a, b) -> bool:
     return shapely.area(shapely.symmetric_difference(a, b)) > 1.0
 
@@ -1282,11 +1307,12 @@ def reseat(workdir: Path, newdir: Path) -> int:
         cand = {(tx, ty) for tx in range(int(x0 // TILE), int(x1 // TILE) + 1)
                 for ty in range(int(y0 // TILE), int(y1 // TILE) + 1) if (tx, ty) in index}
         cand |= had.get(i, set()) | {key for key, v in first.items() if i in v}
+        rn, ro = _SiteRaster(geom), _SiteRaster(old.geometry.values[i])
         for key in cand:
-            m = _window_mask(key, geom)
+            m = rn.window(key)
             bits = np.unpackbits(m)[:WIN * WIN]
             mixed = 0 < bits.sum() < bits.size
-            same = np.array_equal(m, _window_mask(key, old.geometry.values[i]))
+            same = np.array_equal(m, ro.window(key))
             if mixed and not (same and key in had.get(i, set())):
                 todo.setdefault(key, {})[i] = m
             elif not mixed and (key in had.get(i, set()) or i in first.get(key, {})
