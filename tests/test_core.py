@@ -243,6 +243,7 @@ def test_via_sea_flags_land_reaching_site_through_water(tmp_path):
                                   plume_m=100.0, near_m=50.0)
     arrays = {"d8": dirs, "acc": h.flow_accumulation(dirs, n, n)[0],
               "sea": np.zeros(n * n, np.uint8), "water": water, "wb": zone.astype(np.int16),
+              "wet": water,
               "route": plume.seaward_directions(dirs, water, d, n, n)}
     grids = {}
     for k, a in arrays.items():

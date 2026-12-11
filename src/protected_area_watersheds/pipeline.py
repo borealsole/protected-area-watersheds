@@ -21,7 +21,7 @@ from . import __version__, marine
 from . import estuaries as est
 from . import plume as seaward
 from .dem import Grid, build_mosaic, burn_streams, river_mask
-from .hydrology import condition_and_route, flow_accumulation, open_sea_mask
+from .hydrology import NODATA, condition_and_route, flow_accumulation, open_sea_mask
 from .sites import load_sites
 from .sources import (
     NE_ATTRIBUTION,
@@ -129,7 +129,7 @@ def seaward_routing(cfg: Config, grids: dict, grid: Grid, wbs: gpd.GeoDataFrame)
     key = json.dumps([str(grids["d8"]), list(wbs.wb_id), [round(g.area) for g in wbs.geometry],
                       cfg.plume_m, seaward.NEAR_M])
     tag = hashlib.sha1(key.encode()).hexdigest()[:10]
-    paths = {name: cfg.workdir / f"{name}_{tag}.npy" for name in ("route", "water", "wb")}
+    paths = {name: cfg.workdir / f"{name}_{tag}.npy" for name in ("route", "water", "wb", "wet")}
     if all(p.exists() for p in paths.values()):
         log.info("Reusing seaward routing %s", tag)
         return paths
@@ -139,11 +139,17 @@ def seaward_routing(cfg: Config, grids: dict, grid: Grid, wbs: gpd.GeoDataFrame)
                             out_shape=grid.shape, transform=grid.transform, dtype="int16",
                             all_touched=True).reshape(-1)
     np.save(paths["wb"], wb)
+    # A site covers water where a cell's centre is in a water body or the sea (the
+    # touched cells above only keep the routing connected).
+    wet = features.rasterize([(g, 1) for g in wbs.geometry], out_shape=grid.shape,
+                             transform=grid.transform, dtype="uint8").reshape(-1)
     dirs = np.load(grids["d8"]).reshape(-1)
     sea = np.load(grids["sea"], mmap_mode="r").reshape(-1)
     water, d = seaward.seaward_grid(dirs, np.asarray(sea), (wb > 0).astype(np.uint8), *grid.shape,
                                   grid.cellsize, cfg.plume_m)
     del wb
+    np.save(paths["wet"], (((wet == 1) | (sea == 1) | (dirs == NODATA)) & (water == 1)).astype(np.uint8))
+    del wet
     np.save(paths["water"], water)
     np.save(paths["route"], seaward.seaward_directions(dirs, water, d, *grid.shape))
     log.info("Seaward routing built in %.0f s (%d water cells, %d followed)",

@@ -27,6 +27,7 @@ _SEA: np.ndarray | None = None
 _ROUTE: np.ndarray | None = None  # D8 on land, seaward routing on water (see plume.py)
 _WATER: np.ndarray | None = None
 _WB: np.ndarray | None = None  # water body label per cell (0 = none)
+_WET: np.ndarray | None = None  # water cells a site covers if their centre is in it
 _NOBLOCK: np.ndarray | None = None
 _VISITED: np.ndarray | None = None
 _QUEUE: np.ndarray | None = None
@@ -41,7 +42,7 @@ CLIP_MIN_ACC = 400  # cells (1 km2)
 
 
 def _init_worker(grids: dict, grid: Grid, simplify: float, reach_m: float = 0.0) -> None:
-    global _G, _DIRS, _ACC, _SEA, _ROUTE, _WATER, _WB, _NOBLOCK, _VISITED, _QUEUE, _DIST
+    global _G, _DIRS, _ACC, _SEA, _ROUTE, _WATER, _WB, _WET, _NOBLOCK, _VISITED, _QUEUE, _DIST
     global _SIMPLIFY, _REACH
     _G = grid
     # Memory-mapped and read-only: all workers share the page cache.
@@ -49,12 +50,12 @@ def _init_worker(grids: dict, grid: Grid, simplify: float, reach_m: float = 0.0)
                          for k in ("d8", "acc", "sea"))
     n = _DIRS.size
     if "route" in grids:
-        _ROUTE, _WATER, _WB = (np.asarray(np.load(grids[k], mmap_mode="r")).reshape(-1)
-                               for k in ("route", "water", "wb"))
+        _ROUTE, _WATER, _WB, _WET = (np.asarray(np.load(grids[k], mmap_mode="r")).reshape(-1)
+                                     for k in ("route", "water", "wb", "wet"))
     else:  # no plume rule: water is never crossed
         _ROUTE = _DIRS
         _WATER = ((_DIRS == NODATA) | (_SEA == 1)).astype(np.uint8)
-        _WB = None
+        _WB = _WET = None
     # Untouched pages of these buffers are never committed, so memory use
     # scales with the largest watershed, not with the grid.
     _NOBLOCK = np.zeros(n, dtype=np.uint8)
@@ -125,7 +126,7 @@ def delineate(task):
         # covers (cells whose centre is in the site) also reach it.
         centre, touched = site_cells(geom, _G)
         centre = centre[~touched]
-        near = near_water(centre[_WATER[centre] == 1].astype(np.int64), _WATER,
+        near = near_water(centre[_WET[centre] == 1].astype(np.int64), _WATER,
                           _G.nrows, _G.ncols, _REACH, _DIST, _QUEUE)
         if near.size:
             seeds = np.union1d(site_seeds, near)
