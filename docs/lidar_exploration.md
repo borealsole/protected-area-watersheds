@@ -470,3 +470,32 @@ For a full run:
    database of culverts that is published. Check the OSM Foundation's
    Produced Work and substantiality guidelines before publishing. River
    Obstacles needs only the OGL attribution above.
+
+## Full run for England
+
+The full run used the OGL LIDAR Composite DTM with the band and shared-unit method,
+OpenStreetMap culverts and bridges, and River Obstacles culverts, as recommended above.
+The method, settings and timings are in the README (method, step 9). What the
+prototypes did not anticipate:
+
+* **Seams between tiles.** Each 5 km tile takes its margin from the 50 m answer, so where
+  1 m moves a divide across a tile edge the neighbour disagrees. Stitching passes reprocess
+  those tiles with margins from the assembled 1 m answer. Seams fell from 1,248 sites
+  (pass 1) to 693 (pass 3), then only slowly. Some tiles passed a change back and forth
+  between passes; repeated margins are now replaced by the union of all margins tried.
+* **Riverside sites.** Most slow seams came from rivers. At 1 m a river enters a site only
+  if its mapped channel runs inside the polygon; at 50 m, a river cell overlapping the site
+  was enough. Offham Marshes SSSI, beside the tidal Ouse (16–23 m outside the polygon),
+  falls from 428 km² to 2 km², and the change could only travel upstream one tile per pass.
+  A *rebase* step re-traced each site's 50 m watershed from the 1 m answer in its own
+  tiles, which changed 634 watersheds (409 smaller, 225 larger) in one step.
+* **Stopping.** After the rebase and three more passes, seams still affected 521 sites,
+  falling by about 10 a pass, so the last pass was stopped early. Watersheds with long
+  seams (88, see README) keep a 50 m boundary; 378 keep short seams, median 54 m.
+* **Leighton Moss** comes out at 12.7 km², against 9.8 km² on the EA flow grid: the
+  reedbed is pumped and sluiced, which neither the DTM nor the open culvert data describe.
+  Hawes Water SSSI (10.3 km² against the EA grid's 10.4 km²) and the other test sites
+  matched as in the prototype.
+
+If the river rule should be different (for example counting a channel within 25 m of the
+site edge), only the affected sites' own tiles and one redraw pass need rerunning.

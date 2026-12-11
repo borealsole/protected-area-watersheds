@@ -4,7 +4,7 @@ Watersheds (upslope contributing areas) for **every Special Protection Area (SPA
 Area of Conservation (SAC), Ramsar site and Site of Special Scientific Interest (SSSI) in
 England**, derived from the Ordnance Survey **Terrain 50** digital terrain model, with every
 watershed boundary in England redrawn at **1 m** from the Environment Agency's **LIDAR
-Composite DTM** (method, step 9).
+Composite DTM** (method, step 9), except 88 watersheds that keep a 50 m boundary.
 
 Each watershed is the land that drains, by overland flow, into **any part of the protected
 area polygon**, not only into one outlet point. It is unioned with the site polygon itself.
@@ -46,8 +46,8 @@ to make them locally, run `python -m protected_area_watersheds.publish gpkg`.
 | `watershed_cells` | number of 50 m land cells in the 50 m watershed (site cells included) |
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through the near-shore sea (step 6), or added by the estuary or marine rules (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
-| `watershed_area_50m_km2` | area of the 50 m watershed before the 1 m refinement |
-| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9); `False` where it lies entirely outside the LIDAR coverage, e.g. in Wales or Scotland, or the watershed is the site itself |
+| `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
+| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 88 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 7 that lie outside the LIDAR coverage or are the site itself |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
 For SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
@@ -167,6 +167,29 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      cells; outside the cores it keeps the 50 m geometry. The result is unioned with the
      site polygon and simplified with a 2 m tolerance. Land without LIDAR coverage (Wales,
      Scotland, and a few gaps) keeps the 50 m boundary.
+   * **Stitching.** A tile's margin uses the 50 m answer, so where the 1 m divide moves the
+     watershed across a tile edge, the neighbouring tile disagrees and the boundary shows a
+     straight seam along the edge. Such tiles are reprocessed with their margins taken from
+     the assembled 1 m answer, and this repeats. A margin that would repeat an earlier one
+     (two tiles passing a change back and forth) is replaced by the union of all margins
+     tried. Seven passes were run; the eighth was stopped early, as each pass by then
+     removed few seams.
+   * **Rebase.** At 1 m a river counts as entering a site only if its mapped channel
+     runs inside the polygon. Many riverside sites that the 50 m model gave a whole river
+     basin (the river's 50 m cells overlapped the site) therefore lose it at 1 m, and some
+     small sites with a river through them gain one. Stitching would carry such a change
+     upstream only one tile per pass, so after three passes each site's 50 m watershed was
+     re-traced: upstream through the 50 m flow grid from the 50 m cells that its own 1 m
+     tiles assign to it (at least half the cell), without crossing cells that the 1 m
+     answer assigns elsewhere. This changed 634 watersheds, for example Dumsey Meadow SSSI
+     on the Thames from 8,216 to 0.3 km² and Rodbed Wood SSSI from 0.2 to 6,689 km². The
+     re-traced watersheds replaced the 50 m ones as the base, and one pass redrew the tiles
+     they changed.
+   * **Seam fallback.** 88 watersheds still had seams after the last pass totalling more
+     than 2 km, or more than 250 m and 1% of their perimeter. They keep their (re-traced)
+     50 m geometry, unioned with the site, and have `lidar_1m = False`. In the other
+     watersheds, seams remain in 378, mostly short: 596 pieces, median 54 m, 99% under
+     1.1 km, 122 km in all, and under 0.5% of the perimeter in 90% of these watersheds.
 
 ### Validation
 
@@ -186,6 +209,13 @@ Flow accumulation from the same grid, compared with published
 Every output geometry is valid, every site code appears exactly once, and every site
 polygon lies entirely within its watershed.
 
+Against the 50 m watersheds (steps 1–8), the 1 m area of a refined watershed is within 1%
+for a quarter of sites and within 10% for 59%. 531 shrank by more than half and 156 more
+than doubled, mostly through the river rule (step 9, *Rebase*). In the Leighton Moss test
+window, the 1 m watersheds match the Environment Agency's own 1 m flow grid to an
+area-weighted IoU of 0.98 once culverts are opened
+([`docs/lidar_exploration.md`](docs/lidar_exploration.md)).
+
 ### Performance
 
 A full run takes about 16 minutes on 4 cores with 16 GB RAM, plus download time. The DEM
@@ -195,9 +225,12 @@ waters about 5 minutes, and delineating all 4,549 sites about 8 minutes. The ker
 memory-mapped, so all workers share one copy, and per-worker search buffers only commit
 memory in proportion to the largest watershed.
 
-The 1 m refinement took 10.6 hours on 4 cores for England's 4,953 windows: about 30 s per
+The first 1 m pass took 10.6 hours on 4 cores for England's 4,953 windows: about 30 s per
 window to condition 36 million cells and label the band, with tile downloads (about 6 s
-each) overlapping the computation. Assembly takes about 13 minutes on 4 cores.
+each) overlapping the computation. Stitching, the rebase and its redraw took 7 more passes (and part of an eighth)
+over 283–2,135 windows each, about 29 hours, plus about 45 minutes per pass to assemble
+and find the seams. Every pass downloads its tiles again (only 400 are cached), so the
+whole run fetched about 24,000 DTM tiles. The final assembly takes about 30 minutes.
 
 ## Web map
 
@@ -248,6 +281,9 @@ The 1 m refinement (step 9) runs after that, from the same `--workdir`:
 
 ```bash
 python -m protected_area_watersheds.refine run --workdir work --outdir outputs --workers 4
+python -m protected_area_watersheds.refine stitch --workdir work --outdir outputs --workers 4
+python -m protected_area_watersheds.refine rebase --workdir work --outdir outputs
+python -m protected_area_watersheds.refine stitch --workdir work --outdir outputs --workers 4
 python -m protected_area_watersheds.refine assemble --workdir work --outdir outputs --workers 4
 ```
 
@@ -255,7 +291,10 @@ python -m protected_area_watersheds.refine assemble --workdir work --outdir outp
 at a time (`--pause` seconds apart; at most `--max-cached` kept on disk, each deleted once
 its windows are done) and writes each window's result to `work/refine/pieces`. It is
 resumable: rerunning it skips finished windows. `--windows TX_TY ...` processes only the
-given tiles. `assemble` then writes the refined layers to `--outdir`. The refinement also
+given tiles. `stitch` runs the stitching passes (step 9) and `rebase` re-traces the 50 m
+watersheds and plans the next pass, which the second `stitch` runs; both are resumable.
+Planning a pass holds every assembled watershed in memory (about 8 GB). `assemble` then
+writes the refined layers to `--outdir`, applying the seam fallback. The refinement also
 reads culverts from the `overturemaps-us-west-2` S3 bucket (OpenStreetMap data in the
 Overture Maps release) and from `services3.arcgis.com` (River Obstacles).
 
@@ -303,8 +342,16 @@ Tests: `pip install -e .[test] && pytest`.
   tests behind the method.
 * **Outside the LIDAR coverage** (Welsh and Scottish land draining into England, and a few
   gaps in England) boundaries stay at 50 m, uncertain to about half a cell.
-* A site bordering a large river includes that river's catchment only if site cells (cell
-  centres, or narrow parts) lie on the modelled channel.
+* **Riverside sites.** A site includes a river's upstream catchment only if the river's
+  mapped channel (OS Open Rivers) runs inside the site polygon at 1 m (step 9, *Rebase*).
+  Floodplain meadows and marshes beside a large river, but not containing its channel,
+  receive only their local slopes (for example Offham Marshes SSSI beside the tidal Ouse,
+  2.1 km²), while a small site that a river crosses receives the whole basin. A channel
+  20 m outside a site and one 5 m inside are therefore treated very differently. Compare
+  `watershed_area_km2` with `watershed_area_50m_km2` to find these sites.
+* **Seams.** 378 refined watersheds keep short straight seams along 5 km tile edges where
+  neighbouring tiles disagree (median 54 m; see step 9). 88 with longer seams keep a 50 m
+  boundary (`lidar_1m = False`).
 
 ## Licence
 
