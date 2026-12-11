@@ -1,0 +1,32 @@
+[workspace]
+name = "protected-area-watersheds"
+description = "Watersheds of every SPA, SAC, Ramsar site and SSSI in England"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+python = ">=3.10,<3.14"
+numpy = ">=1.26"
+numba = ">=0.59"
+rasterio = ">=1.3"
+shapely = ">=2.0"
+geopandas = ">=1.0"
+pyogrio = ">=0.7"
+pyarrow = ">=14"
+requests = ">=2.31"
+tippecanoe = "*"  # builds the web map's vector tiles
+pytest = ">=7"
+
+[activation.env]
+# Use PROJ's built-in transformations rather than fetching grids from cdn.proj.org
+# (often unreachable on managed servers; a failed fetch gives infinite coordinates).
+PROJ_NETWORK = "OFF"
+
+[pypi-dependencies]
+protected-area-watersheds = { path = ".", editable = true }
+
+[tasks]
+build-site = "bash web/build_site.sh _site work"
+serve = "bash scripts/run_web_app.sh --no-build"
+web = "bash scripts/run_web_app.sh"
+test = "pytest -q"
