@@ -56,6 +56,7 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         md = {kk.decode(): v.decode() for kk, v in (pq.read_metadata(src).metadata or {}).items()
               if kk not in (b"geo", b"ARROW:schema", b"pandas")}
         g = gdf[gdf.layer == k].drop(columns=["layer"]).reset_index(drop=True)
+        g.attrs = {}  # assemble() keeps each site's windows there; not for the file
         g["watershed_area_50m_km2"] = g["watershed_area_km2"]
         g["watershed_area_km2"] = np.round(shapely.area(g.geometry.values) / 1e6, 4)
         g["lidar_1m"] = g.pop("refined_windows") > 0
