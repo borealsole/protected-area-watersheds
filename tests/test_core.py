@@ -158,17 +158,6 @@ def test_upstream_does_not_cross_open_sea():
     assert land <= up_marine
 
 
-def test_offshore_mask_keeps_harbour_traversable():
-    n = 60
-    sea = np.zeros((n, n), np.uint8)
-    sea[:, 30:] = 1  # open sea east of x=30
-    sea[20:24, 10:30] = 1  # a narrow harbour inlet
-    valid = np.ones((n, n), bool)
-    off = h.offshore_mask(sea.ravel(), valid.ravel(), n, n, 20).reshape(n, n)
-    assert not off[:, :48].any()  # within 20 cells of land
-    assert off[:, 51:].all()
-
-
 def test_ne_site_urls():
     from protected_area_watersheds.sources import NE_SITE_URL, SITE_DATASETS
 
@@ -181,67 +170,82 @@ def test_ne_site_urls():
         assert ds.ne_url("UK0012549") == NE_SITE_URL + "UK0012549"
 
 
-def test_covered_estuaries_ignores_boundary_slivers():
-    import geopandas as gpd
-    from shapely.geometry import box
+def _two_inlets():
+    """Land in the west (cols 0-14), sea beyond the DEM in the east (cols 15-29).
 
-    from protected_area_watersheds.estuaries import covered_estuaries
-
-    estuary = gpd.GeoDataFrame({"wb_id": ["E"], "name": ["Estuary"]},
-                               geometry=[box(0, 0, 2000, 500)], crs=27700)
-    sites = gpd.GeoSeries([
-        box(1500, 0, 3000, 500),   # covers 7.5 ha of the estuary: counts
-        box(-500, 495, 3000, 1000),  # 5 m sliver along the shore (1.75 ha): ignored
-        box(2000, 0, 3000, 500),   # only touches the estuary's end: ignored
-        box(100, 100, 150, 150),   # inside but only 0.25 ha: ignored
-    ], crs=27700)
-    assert covered_estuaries(sites, estuary) == [[0], [], [], []]
-
-
-def test_label_paths_follow_flow_to_first_marine_cell():
-    import numpy as np
-
-    from protected_area_watersheds.hydrology import OUTLET
-    from protected_area_watersheds.marine import UNASSIGNED, _label_paths
-
-    # one row flowing east (direction 0): land, land, coastal water (label 3), exit
-    dirs = np.array([0, 0, 0, OUTLET], dtype=np.uint8)
-    out = np.array([0, 0, 3, UNASSIGNED], dtype=np.uint16)
-    _label_paths(dirs, out, 1, 4, np.empty(4, dtype=np.int32))
-    assert out.tolist() == [3, 3, 3, UNASSIGNED]
+    Inlet 1 (rows 10-12, cols 5-14) receives river A from the west at its head and
+    the land north and south of it along its length. Inlet 2 (rows 22-23, cols 10-14)
+    receives the land around it. Returns (dirs, zone) as flat arrays.
+    """
+    n = 30
+    dirs = np.full((n, n), 2, np.uint8)  # south
+    dirs[13:22, :] = 6  # north, towards inlet 1
+    dirs[24:, :] = 6  # north, towards inlet 2
+    dirs[10:13, :5] = 0  # river A: east into the head of inlet 1
+    dirs[22:24, :10] = 0  # east into the head of inlet 2
+    dirs[:, 14] = h.OUTLET  # coast
+    dirs[:, 15:] = h.NODATA  # sea beyond the DEM
+    zone = np.zeros((n, n), np.uint8)
+    zone[10:13, 5:15] = 1
+    zone[22:24, 10:15] = 1
+    dirs[zone == 1] = 0  # flat water inside the DEM
+    return n, dirs.ravel(), zone.ravel()
 
 
-def test_nearest_fill_does_not_cross_land():
-    import numpy as np
+def _plume_trace(route, water, n, site, reach):
+    from protected_area_watersheds.plume import near_water
 
-    from protected_area_watersheds.marine import _nearest_fill
-
-    # two seas separated by a land column; only the left sea has a unit
-    lab = np.zeros((3, 5), dtype=np.int32)
-    lab[1, 0] = 7
-    land = np.zeros((3, 5), dtype=np.bool_)
-    land[:, 2] = True
-    out = _nearest_fill(lab, land)
-    assert (out[:, :2] == 7).all()
-    assert (out[:, 2:] == 0).all()
+    dist = np.full(n * n, -1, np.int32)
+    queue = np.empty(n * n, np.int32)
+    site = np.asarray(site, np.int64)
+    near = near_water(site, water, n, n, reach, dist, queue)
+    assert (dist == -1).all(), "work buffer must be reset"
+    seeds = np.union1d(site, near)
+    return _upstream(route.reshape(n, n), seeds)
 
 
-def test_via_sea_flags_land_added_by_estuary_rule(tmp_path):
+def test_plume_follows_rivers_seaward_only():
+    from protected_area_watersheds import plume
+
+    n, dirs, zone = _two_inlets()
+    water, d = plume.seaward_grid(dirs, np.zeros(n * n, np.uint8), zone, n, n, 50.0,
+                                  plume_m=100.0, near_m=50.0)
+    route = plume.seaward_directions(dirs, water, d, n, n)
+    _, unreleased = h.flow_accumulation(route, n, n)
+    assert unreleased == 0
+    # water in inlet 1 flows down it, towards the sea
+    assert d[11 * n + 6] > d[11 * n + 12] > 0
+
+    def cells(rows, cols):
+        return [r * n + c for r in rows for c in cols]
+
+    river_a = set(cells(range(10, 13), range(5)))
+    north_lower = set(cells(range(10), range(11, 14)))  # drains into inlet 1 near its mouth
+    head = cells(range(10, 13), range(5, 7))
+    up_head = _plume_trace(route, water, n, head, 5)
+    assert river_a <= up_head
+    assert not (north_lower & up_head)  # enters downstream of the site
+    mouth = cells(range(10, 13), range(13, 15))
+    up_mouth = _plume_trace(route, water, n, mouth, 5)
+    assert river_a | north_lower <= up_mouth
+    # inlet 2 does not receive inlet 1's rivers, which pass it only out at sea
+    up_inlet2 = _plume_trace(route, water, n, cells(range(22, 24), range(10, 15)), 5)
+    assert not (river_a & up_inlet2)
+    assert set(cells(range(24, 30), range(10, 14))) <= up_inlet2
+
+
+def test_via_sea_flags_land_reaching_site_through_water(tmp_path):
+    from protected_area_watersheds import plume
     from protected_area_watersheds import watersheds as w
 
-    # Coast as in test_upstream_does_not_cross_open_sea: a river reaches the sea
-    # at row 5, and a cliff site sits on the coast at row 15.
-    n = 21
-    r, c = np.mgrid[0:n, 0:n].astype(np.float32)
-    z = (10 - c) * 2 + np.abs(r - 5) * 0.5
-    z[:, 10:] = -1.0
-    z[:, -1] = np.nan
-    z = z.astype(np.float32)
-    dirs = h.condition_and_route(z.copy(), 50.0).ravel()
-    acc, _ = h.flow_accumulation(dirs, n, n)
-    sea = h.open_sea_mask(z.ravel(), n, n, 10).astype(np.uint8)
+    n, dirs, zone = _two_inlets()
+    water, d = plume.seaward_grid(dirs, np.zeros(n * n, np.uint8), zone, n, n, 50.0,
+                                  plume_m=100.0, near_m=50.0)
+    arrays = {"d8": dirs, "acc": h.flow_accumulation(dirs, n, n)[0],
+              "sea": np.zeros(n * n, np.uint8), "water": water, "wb": zone.astype(np.int16),
+              "route": plume.seaward_directions(dirs, water, d, n, n)}
     grids = {}
-    for k, a in {"d8": dirs, "acc": acc, "sea": sea, "offshore": np.zeros(n * n, np.uint8)}.items():
+    for k, a in arrays.items():
         grids[k] = tmp_path / f"{k}.npy"
         np.save(grids[k], a)
     grid = Grid(0, 0, n * 50.0, n * 50.0, 50.0)
@@ -249,14 +253,12 @@ def test_via_sea_flags_land_added_by_estuary_rule(tmp_path):
     def cell_box(r0, r1, c0, c1):
         return box(c0 * 50 + 1, grid.ymax - r1 * 50 + 1, c1 * 50 - 1, grid.ymax - r0 * 50 - 1)
 
-    site = shapely.to_wkb(cell_box(15, 16, 9, 10))
-    estuary = shapely.to_wkb(cell_box(3, 8, 10, 12))
-    w._init_worker(grids, grid, 0.0, estuaries=[estuary])
-    alone = w.delineate(("k", "c", "n", site, (), ()))
-    with_est = w.delineate(("k", "c", "n", site, (0,), ()))
-    assert not alone["via_sea"]
-    assert with_est["via_sea"]
-    assert with_est["watershed_cells"] > alone["watershed_cells"]
+    w._init_worker(grids, grid, 0.0, reach_m=50.0)
+    land_site = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(5, 7, 2, 4))))
+    mouth = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(10, 13, 13, 15))))
+    assert not land_site["via_sea"] and land_site["water_bodies"] == ()
+    assert mouth["via_sea"] and mouth["water_bodies"] == (1,)
+    assert mouth["watershed_cells"] > 100
 
 
 def test_lidar_esri_directions_and_window_edges():
@@ -394,7 +396,12 @@ def test_culvert_burning_opens_embankment():
 
 
 def test_refine_tile_ids_and_helpers():
-    from protected_area_watersheds.refine import dilate, fill_from_nearest, tile_key, tile_origin
+    from protected_area_watersheds.refine import (
+        dilate,
+        fill_from_nearest,
+        tile_key,
+        tile_origin,
+    )
 
     assert tile_origin("SD4570") == (345000, 470000)
     assert tile_origin("TQ3080") == (530000, 180000)
@@ -414,7 +421,7 @@ def test_refine_tile_ids_and_helpers():
 def test_refine_seed_rule_keeps_rivers_the_50m_model_counts():
     import shapely
 
-    from protected_area_watersheds.refine import F, WIN, _site_seeds, components
+    from protected_area_watersheds.refine import WIN, F, _site_seeds, components
 
     lab, n = components(np.array([[1, 0, 0], [0, 1, 0], [0, 0, 0], [1, 1, 0]], bool))
     assert n == 2 and lab[0, 0] == lab[1, 1] != lab[3, 0]
@@ -442,7 +449,7 @@ def test_refine_seed_rule_ignores_small_watershed_blob():
     alone must not make a river clipping its edge count."""
     import shapely
 
-    from protected_area_watersheds.refine import F, WIN, _site_seeds, dilate
+    from protected_area_watersheds.refine import WIN, F, _site_seeds, dilate
 
     size = WIN * F
     bbox = (0, 0, size, size)

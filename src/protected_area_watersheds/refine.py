@@ -1,7 +1,7 @@
 """Refine the 50 m watersheds at 1 m with the EA LIDAR Composite DTM (OGL).
 
 The 50 m run (``pipeline.run``) decides *which* land drains to each site,
-including the estuary, coastal and marine rules.  This stage redraws the
+including the rule for estuaries and the near-shore sea.  This stage redraws the
 boundaries of those watersheds at 1 m, using the 1 m DTM only where a
 boundary is, and shares the work between sites ("shared units"):
 
@@ -1115,8 +1115,8 @@ def rebase(workdir: Path, outdir: Path) -> int:
             overrides = pickle.load(f)
 
     # the site's own windows: cores the site polygon reaches
-    plain = ((pub.estuaries.fillna("") == "") & (pub.coastal_waters.fillna("") == "")
-             & (pub.marine_areas.fillna("") == "")).values
+    # only sites whose watershed drains into them directly over land (no estuary or sea path)
+    plain = ~pub.via_sea.values.astype(bool)
     own: dict = {}
     for i, g in enumerate(sites.geometry.values):
         if not plain[i]:
@@ -1145,7 +1145,10 @@ def rebase(workdir: Path, outdir: Path) -> int:
             drain.setdefault(i, []).append(cells[fr >= 0.5])
             block_cells.setdefault(i, []).append(cells[fr < 0.5])
     d8 = np.load(next(workdir.glob("d8_*.npy")), mmap_mode="r").reshape(-1)
-    block = np.load(next(workdir.glob("offshore_*.npy"))).reshape(-1).astype(np.uint8)
+    # re-traced watersheds of these sites never cross water
+    water = sorted(workdir.glob("water_*.npy"), key=lambda p: p.stat().st_mtime)
+    block = (np.load(water[-1]) if water else np.load(next(workdir.glob("offshore_*.npy"))))
+    block = block.reshape(-1).astype(np.uint8)
     visited = np.zeros(GRID_N * GRID_N, np.uint8)
     queue = np.zeros(GRID_N * GRID_N, np.int32)
     grid = Grid(0.0, 0.0, GRID_N * CELL, GRID_N * CELL, CELL)
@@ -1225,12 +1228,130 @@ def rebase(workdir: Path, outdir: Path) -> int:
 
 
 
+
+# --- carrying the refinement over to a new 50 m run ----------------------------
+#
+# When the 50 m watersheds change (for example a new rule for estuaries and the
+# sea), most boundaries do not move. reseat swaps the new 50 m layers in as the
+# base and redraws only the windows where a changed watershed's 50 m membership
+# differs from the old base; pieces elsewhere stay valid, or are dropped where
+# the window now lies wholly inside or outside the watershed.
+
+def _differs(a, b) -> bool:
+    return shapely.area(shapely.symmetric_difference(a, b)) > 1.0
+
+
+def reseat(workdir: Path, newdir: Path) -> int:
+    """Use the 50 m layers in ``newdir`` as the new base and plan the pass that
+    redraws the windows they change; returns the number of sites changed."""
+    workdir, newdir = Path(workdir), Path(newdir)
+    rdir = workdir / "refine"
+    sdir = rdir / "stitch"
+    b50 = rdir / "base50"
+    prev = rdir / "base50_prev"
+    with open(rdir / "windows.pkl", "rb") as f:
+        prep = pickle.load(f)
+    index = set(prep["index"])
+    old = base_layer(workdir, b50)  # what the existing pieces were drawn against
+    old50 = load_published(b50)
+    new50 = load_published(newdir)
+    if len(new50) != len(old50) or (new50.site_code.values != old50.site_code.values).any():
+        raise RuntimeError("the new 50 m layers do not hold the same sites in the same order")
+    k = 1
+    while (sdir / f"pass{k}" / "overrides.pkl").exists():
+        k += 1
+    overrides: dict = {}
+    if k > 1:
+        with open(sdir / f"pass{k - 1}" / "overrides.pkl", "rb") as f:
+            overrides = pickle.load(f)
+    changed = {i: shapely.make_valid(g) for i, (g, g0) in
+               enumerate(zip(new50.geometry.values, old50.geometry.values)) if _differs(g, g0)}
+    log.info("reseat: %d of %d 50 m watersheds changed", len(changed), len(new50))
+
+    had: dict = {}
+    for f in (rdir / "pieces").glob("*.parquet"):
+        key = tuple(map(int, f.stem.split("_")))
+        for i in pq.read_table(f, columns=["site"]).column("site").to_pylist():
+            if i in changed:
+                had.setdefault(i, set()).add(key)
+    first = {key: dict(v) for key, v in prep["windows"].items()}
+    todo: dict = {}
+    drop: dict = {}
+    for i, geom in changed.items():
+        x0, y0, x1, y1 = shapely.union(geom, old.geometry.values[i]).buffer(MARGIN).bounds
+        cand = {(tx, ty) for tx in range(int(x0 // TILE), int(x1 // TILE) + 1)
+                for ty in range(int(y0 // TILE), int(y1 // TILE) + 1) if (tx, ty) in index}
+        cand |= had.get(i, set()) | {key for key, v in first.items() if i in v}
+        for key in cand:
+            m = _window_mask(key, geom)
+            bits = np.unpackbits(m)[:WIN * WIN]
+            mixed = 0 < bits.sum() < bits.size
+            same = np.array_equal(m, _window_mask(key, old.geometry.values[i]))
+            if mixed and not (same and key in had.get(i, set())):
+                todo.setdefault(key, {})[i] = m
+            elif not mixed and (key in had.get(i, set()) or i in first.get(key, {})
+                                or i in overrides.get(key, {})):
+                overrides.setdefault(key, {})[i] = None  # wholly in or out: the base is used
+                if key in had.get(i, set()):
+                    drop.setdefault(key, set()).add(i)
+    for key, v in todo.items():
+        overrides.setdefault(key, {}).update(v)
+    for key, ids in drop.items():
+        f = rdir / "pieces" / f"{key[0]}_{key[1]}.parquet"
+        t = pq.read_table(f)
+        keep = ~np.isin(t.column("site").to_numpy(), list(ids))
+        pq.write_table(t.filter(pa.array(keep)), f.with_suffix(".part"))
+        os.replace(f.with_suffix(".part"), f)
+    # the new base: the new layers, with the changed sites' geometries replacing any
+    # re-traced ones (unchanged sites keep theirs)
+    if not prev.exists():
+        shutil.copytree(b50, prev)
+    for src in sorted(Path(newdir).glob("*_watersheds.parquet")):
+        shutil.copy2(src, b50 / src.name)
+    rb = rdir / "rebase.parquet"
+    cur = pq.read_table(rb).to_pydict() if rb.exists() else {"site": [], "wkb": []}
+    merged = dict(zip(cur["site"], cur["wkb"]))
+    for i in changed:
+        merged.pop(i, None)
+    pq.write_table(pa.table({"site": pa.array(list(merged), pa.int64()),
+                             "wkb": pa.array(list(merged.values()), pa.binary())}), rb.with_suffix(".part"))
+    os.replace(rb.with_suffix(".part"), rb)
+    pdir = sdir / f"pass{k}"
+    pdir.mkdir(parents=True, exist_ok=True)
+    with open(pdir / "rebased.pkl", "wb") as f:
+        pickle.dump(sorted(changed), f)
+    with open(pdir / "todo.pkl", "wb") as f:
+        pickle.dump(sorted(todo), f)
+    with open(pdir / "overrides.part", "wb") as f:
+        pickle.dump(overrides, f)
+    os.replace(pdir / "overrides.part", pdir / "overrides.pkl")
+    log.info("reseat: pass %d redraws %d windows; pieces dropped in %d windows", k, len(todo), len(drop))
+    return len(changed)
+
+
+def run_pass(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
+             max_cached: int = 400) -> None:
+    """Run the latest planned stitching pass, if not already done (no new pass is planned)."""
+    sdir = Path(workdir) / "refine" / "stitch"
+    k = 1
+    while (sdir / f"pass{k + 1}" / "overrides.pkl").exists():
+        k += 1
+    pdir = sdir / f"pass{k}"
+    if (pdir / "done").exists():
+        log.info("pass %d already done", k)
+        return
+    with open(pdir / "todo.pkl", "rb") as f:
+        todo_keys = pickle.load(f)
+    run(workdir, outdir, workers, pause, max_cached, only=todo_keys, overrides=pdir / "overrides.pkl",
+        done_dir=pdir)
+    (pdir / "done").touch()
+
 def main(argv=None) -> None:
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
-    ap.add_argument("command", choices=["run", "stitch", "rebase", "assemble"])
+    ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
     ap.add_argument("--workers", type=int, default=3)
@@ -1238,6 +1359,7 @@ def main(argv=None) -> None:
     ap.add_argument("--max-cached", type=int, default=400, help="tiles kept on disk at once")
     ap.add_argument("--limit", type=int, help="process at most this many windows")
     ap.add_argument("--windows", nargs="*", help="only these windows, as TX_TY")
+    ap.add_argument("--new", type=Path, help="reseat: directory of the new 50 m layers")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if a.command == "run":
@@ -1247,6 +1369,10 @@ def main(argv=None) -> None:
         stitch(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     elif a.command == "rebase":
         rebase(a.workdir, a.outdir)
+    elif a.command == "reseat":
+        reseat(a.workdir, a.new)
+    elif a.command == "pass":
+        run_pass(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     else:
         from .publish import write_refined
         write_refined(a.workdir, a.outdir, workers=a.workers)

@@ -11,15 +11,17 @@ from pathlib import Path
 
 import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pyarrow.parquet as pq
 import pyogrio
 import shapely
+from rasterio import features
 
-from . import __version__
+from . import __version__, marine
 from . import estuaries as est
-from . import marine
+from . import plume as seaward
 from .dem import Grid, build_mosaic, burn_streams, river_mask
-from .hydrology import condition_and_route, flow_accumulation, offshore_mask, open_sea_mask
+from .hydrology import condition_and_route, flow_accumulation, open_sea_mask
 from .sites import load_sites
 from .sources import (
     NE_ATTRIBUTION,
@@ -50,17 +52,14 @@ class Config:
     bounds: tuple[float, float, float, float] = (0.0, 0.0, 700_000.0, 700_000.0)
     burn_rivers: bool = True
     burn_depth: float = 10.0
-    # Open sea further than this from land is not crossed when tracing upstream.
-    nearshore_m: float = 500.0
     simplify: float = 0.0
     workers: int = 4
-    # Sites covering at least this much of an estuary (in parts at least a
-    # DEM cell wide) get the whole estuary's catchment; see estuaries.py.
-    estuaries: bool = True
-    estuary_min_ha: float = est.MIN_HA
-    # Marine and coastal sites receive all land draining to the coastal water
-    # bodies and OSPAR assessment units they cover; see marine.py.
-    marine: bool = True
+    # River water is followed through estuaries and the near-shore sea, to
+    # plume_m beyond the coastal zone; a site receives the rivers whose seaward
+    # path passes within reach_m of the water it covers. See plume.py.
+    plume: bool = True
+    plume_m: float = seaward.PLUME_M
+    reach_m: float = seaward.REACH_M
 
 
 def flow_directions(cfg: Config) -> tuple[dict[str, Path], Grid]:
@@ -72,13 +71,13 @@ def flow_directions(cfg: Config) -> tuple[dict[str, Path], Grid]:
 
     params = json.dumps(
         {"bounds": cfg.bounds, "burn": cfg.burn_rivers, "depth": cfg.burn_depth,
-         "nearshore": cfg.nearshore_m, "sea_min": SEA_MIN_CELLS,
+         "sea_min": SEA_MIN_CELLS,
          "terrain": terrain.stat().st_size,
          "rivers": rivers_zip.stat().st_size if rivers_zip else 0},
         sort_keys=True,
     )
     tag = hashlib.sha1(params.encode()).hexdigest()[:10]
-    paths = {name: cfg.workdir / f"{name}_{tag}.npy" for name in ("d8", "acc", "sea", "offshore")}
+    paths = {name: cfg.workdir / f"{name}_{tag}.npy" for name in ("d8", "acc", "sea")}
     if all(p.exists() for p in paths.values()):
         log.info("Reusing flow grids %s", tag)
         return paths, grid
@@ -88,11 +87,7 @@ def flow_directions(cfg: Config) -> tuple[dict[str, Path], Grid]:
     sea = open_sea_mask(z.reshape(-1), *grid.shape, SEA_MIN_CELLS)
     log.info("Open sea inside DEM tiles: %d cells", int(sea.sum()))
     np.save(paths["sea"], sea.reshape(grid.shape))
-    off = offshore_mask(sea, np.isfinite(z).reshape(-1), *grid.shape,
-                        int(round(cfg.nearshore_m / grid.cellsize)))
-    log.info("Offshore cells (blocked for upstream tracing): %d", int(off.sum()))
-    np.save(paths["offshore"], off.reshape(grid.shape))
-    del sea, off
+    del sea
     if cfg.burn_rivers:
         import zipfile
 
@@ -122,52 +117,46 @@ def _write_geoparquet(gdf: gpd.GeoDataFrame, path: Path, meta: dict) -> None:
     pq.write_table(table.replace_schema_metadata(md), path, compression="zstd")
 
 
-def _names(estuaries, col: str, idx) -> str:
-    """'; '-joined values of ``col`` for the rows of ``estuaries`` at positions ``idx``."""
-    if estuaries is None or not idx:
-        return ""
-    return "; ".join(str(v) for v in estuaries[col].values[list(idx)])
+def water_bodies(est_files: dict, m_files: dict) -> gpd.GeoDataFrame:
+    """Estuaries (WFD transitional) then coastal water bodies: wb_id, name, kind, geometry."""
+    e = est.load_estuaries(est_files).assign(kind="estuary")
+    c = marine.load_coastal_waters(est_files["ea"], est.EA_TRAC_FILE, m_files["nrw_coastal"])
+    return gpd.GeoDataFrame(pd.concat([e, c.assign(kind="coastal")], ignore_index=True), crs=27700)
 
 
-def marine_drainage(cfg: Config, grids: dict, grid: Grid, est_files: dict, m_files: dict):
-    """Build (or reuse) the marine drainage index; returns ``(units, paths)``."""
-    coastal = marine.load_coastal_waters(est_files["ea"], est.EA_TRAC_FILE, m_files["nrw_coastal"])
-    ospar = marine.load_ospar_units(m_files["ospar"], cfg.bounds)
-    dirs = np.load(grids["d8"], mmap_mode="r").reshape(-1)
-    sea = np.load(grids["sea"], mmap_mode="r").reshape(-1)
-    lookup = marine.ospar_lookup(ospar, grid, marine.coarse_land(dirs, sea, grid))
-    units = marine.MarineUnits(coastal, ospar, marine.feeds(coastal, lookup, grid))
-    log.info("%d coastal water bodies, %d OSPAR units", len(coastal), len(ospar))
-    key = json.dumps([str(grids["d8"]), list(coastal.wb_id), list(ospar.unit_id),
-                      [round(g.area) for g in coastal.geometry], marine.EXIT_TO_CW_M,
-                      marine.COARSE, est.EA_TRAC_FILE, "sea-only lookup"])
+def seaward_routing(cfg: Config, grids: dict, grid: Grid, wbs: gpd.GeoDataFrame) -> dict:
+    """Build (or reuse) the combined land/water routing grid of the plume rule."""
+    key = json.dumps([str(grids["d8"]), list(wbs.wb_id), [round(g.area) for g in wbs.geometry],
+                      cfg.plume_m, seaward.NEAR_M])
     tag = hashlib.sha1(key.encode()).hexdigest()[:10]
-    paths = {name: cfg.workdir / f"marine_{name}_{tag}.npy"
-             for name in ("cells", "offsets", "zone", "lookup")}
+    paths = {name: cfg.workdir / f"{name}_{tag}.npy" for name in ("route", "water", "wb")}
     if all(p.exists() for p in paths.values()):
-        log.info("Reusing marine drainage index %s", tag)
-        return units, paths
+        log.info("Reusing seaward routing %s", tag)
+        return paths
     t = time.perf_counter()
-    labels = marine.drainage_labels(np.asarray(dirs), grid, units, lookup)
-    cells, offsets = marine.index_by_label(labels, sea, len(coastal) + len(ospar))
-    del labels
-    np.save(paths["cells"], cells)
-    np.save(paths["offsets"], offsets)
-    del cells
-    waters = list(coastal.geometry)
-    if est_files:
-        waters += list(est.load_estuaries(est_files).geometry)
-    np.save(paths["zone"], marine.water_zone(waters, grid))
-    np.save(paths["lookup"], lookup)
-    log.info("Marine drainage index built in %.0f s", time.perf_counter() - t)
-    return units, paths
+    # all_touched keeps estuaries connected where the channel is narrower than a cell
+    wb = features.rasterize([(g, i + 1) for i, g in enumerate(wbs.geometry)],
+                            out_shape=grid.shape, transform=grid.transform, dtype="int16",
+                            all_touched=True).reshape(-1)
+    np.save(paths["wb"], wb)
+    dirs = np.load(grids["d8"]).reshape(-1)
+    sea = np.load(grids["sea"], mmap_mode="r").reshape(-1)
+    water, d = seaward.seaward_grid(dirs, np.asarray(sea), (wb > 0).astype(np.uint8), *grid.shape,
+                                  grid.cellsize, cfg.plume_m)
+    del wb
+    np.save(paths["water"], water)
+    np.save(paths["route"], seaward.seaward_directions(dirs, water, d, *grid.shape))
+    log.info("Seaward routing built in %.0f s (%d water cells, %d followed)",
+             time.perf_counter() - t, int(water.sum()), int((np.isfinite(d) & (d > 0)).sum()))
+    return paths
 
 
-def _marine_tables(units) -> dict | None:
-    """What the workers need to know about the marine units (small)."""
-    if units is None:
-        return None
-    return {"n_coastal": units.n_coastal, "feeds": units.feeds}
+def _names(wbs, kind: str, col: str, labels) -> str:
+    """'; '-joined ``col`` of the water bodies of ``kind`` among 1-based ``labels``."""
+    if wbs is None or not labels:
+        return ""
+    rows = wbs.iloc[[i - 1 for i in labels]]
+    return "; ".join(str(v) for v in rows[rows.kind == kind][col])
 
 
 def _write_geopackage(gdf: gpd.GeoDataFrame, path: Path, layer: str, meta: dict) -> None:
@@ -190,44 +179,29 @@ def run(cfg: Config) -> dict[str, Path]:
     retrieved = {k: json.loads(p.read_text())["retrieved"] for k, p in site_files.items()}
     sites = {k: load_sites(p, SITE_DATASETS[k]) for k, p in site_files.items()}
 
-    estuaries = units = None
-    if cfg.estuaries or cfg.marine:
-        est_files = est.download_estuaries(cfg.workdir / "raw" / "estuaries")
-    if cfg.estuaries:
-        estuaries = est.load_estuaries(est_files)
-        log.info("%d estuaries (WFD transitional water bodies, lagoons excluded)", len(estuaries))
-
     grids, grid = flow_directions(cfg)
-
-    if cfg.marine:
+    wbs = None
+    if cfg.plume:
+        est_files = est.download_estuaries(cfg.workdir / "raw" / "estuaries")
         m_files = marine.download_marine(cfg.workdir / "raw" / "marine")
-        units, m_grids = marine_drainage(cfg, grids, grid, est_files, m_files)
-        grids = {**grids, **{f"marine_{k}": v for k, v in m_grids.items()}}
+        wbs = water_bodies(est_files, m_files)
+        log.info("%d estuaries and %d coastal water bodies", int((wbs.kind == "estuary").sum()),
+                 int((wbs.kind == "coastal").sum()))
+        grids = {**grids, **seaward_routing(cfg, grids, grid, wbs)}
 
     tasks = []
     for k, gdf in sites.items():
-        none = [[] for _ in range(len(gdf))]
-        covers = (est.covered_estuaries(gdf.geometry, estuaries, cfg.estuary_min_ha)
-                  if estuaries is not None else none)
-        coastal = (est.covered_estuaries(gdf.geometry, units.coastal, cfg.estuary_min_ha)
-                   if units is not None else none)
-        for code, name, geom, e, cw in zip(gdf.site_code, gdf.site_name, gdf.geometry, covers, coastal):
-            tasks.append((k, code, name, shapely.to_wkb(geom), tuple(e), tuple(cw), geom.area))
-    if estuaries is not None:
-        log.info("%d sites cover part of an estuary", sum(bool(t[4]) for t in tasks))
-    if units is not None:
-        log.info("%d sites cover part of a coastal water body", sum(bool(t[5]) for t in tasks))
+        for code, name, geom in zip(gdf.site_code, gdf.site_name, gdf.geometry):
+            tasks.append((k, code, name, shapely.to_wkb(geom), geom.area))
     # Large sites first: they tend to have the largest watersheds.
-    tasks.sort(key=lambda t: -t[6])
-    tasks = [t[:6] for t in tasks]
+    tasks.sort(key=lambda t: -t[4])
+    tasks = [t[:4] for t in tasks]
     log.info("Delineating %d site watersheds with %d workers", len(tasks), cfg.workers)
 
     results: dict[str, list] = {k: [] for k in sites}
     t1 = time.perf_counter()
-    for i, res in enumerate(delineate_all(
-            tasks, grids, grid, cfg.workers, cfg.simplify,
-            est.as_wkb(estuaries) if estuaries is not None else (),
-            _marine_tables(units)), 1):
+    for i, res in enumerate(delineate_all(tasks, grids, grid, cfg.workers, cfg.simplify,
+                                          cfg.reach_m if cfg.plume else 0.0), 1):
         results[res["key"]].append(res)
         if i % 250 == 0 or i == len(tasks):
             log.info("  %d / %d done (%.0f s)", i, len(tasks), time.perf_counter() - t1)
@@ -248,12 +222,10 @@ def run(cfg: Config) -> dict[str, Path]:
                 "site_area_ha": [round(site_geom[r["site_code"]].area / 1e4, 2) for r in rows],
                 "site_cells": [r["site_cells"] for r in rows],
                 "clipped_cells": [r["clipped_cells"] for r in rows],
-                "estuaries": [_names(estuaries, "name", r["estuaries"]) for r in rows],
-                "estuary_ids": [_names(estuaries, "wb_id", r["estuaries"]) for r in rows],
-                "coastal_waters": [_names(units and units.coastal, "name", r["coastal"]) for r in rows],
-                "coastal_water_ids": [_names(units and units.coastal, "wb_id", r["coastal"]) for r in rows],
-                "marine_areas": [_names(units and units.ospar, "name", r["ospar"]) for r in rows],
-                "marine_area_ids": [_names(units and units.ospar, "unit_id", r["ospar"]) for r in rows],
+                "estuaries": [_names(wbs, "estuary", "name", r["water_bodies"]) for r in rows],
+                "estuary_ids": [_names(wbs, "estuary", "wb_id", r["water_bodies"]) for r in rows],
+                "coastal_waters": [_names(wbs, "coastal", "name", r["water_bodies"]) for r in rows],
+                "coastal_water_ids": [_names(wbs, "coastal", "wb_id", r["water_bodies"]) for r in rows],
                 "watershed_cells": [r["watershed_cells"] for r in rows],
                 "via_sea": [r["via_sea"] for r in rows],
                 "watershed_area_km2": np.round(shapely.area(geoms) / 1e6, 4),
@@ -264,34 +236,29 @@ def run(cfg: Config) -> dict[str, Path]:
         meta = {
             "title": f"Watersheds of {ds.plural} in England",
             "description": (
-                "Land area draining (by D8 overland flow on OS Terrain 50) into any part "
+                "Land area draining (by D8 overland flow on OS Terrain 50, then seaward through "
+                "estuaries and near-shore water) into any part "
                 f"of each {ds.designation} polygon, unioned with the site polygon itself."
             ),
             "licence": OGL,
             "attribution": " ".join(a.format(year=year) for a in (
                 NE_ATTRIBUTION, OS_ATTRIBUTION,
-                *(est.ATTRIBUTIONS if (estuaries is not None or units is not None) else ()),
-                *(marine.ATTRIBUTIONS[1:] if units is not None else ()))),
+                *(est.ATTRIBUTIONS if wbs is not None else ()))),
             "source_sites": f"{ds.landing_page} (retrieved {retrieved[k]})",
             "source_dem": "OS Terrain 50 (ASCII grid), https://www.ordnancesurvey.co.uk/products/os-terrain-50",
             "source_rivers": (
                 "OS Open Rivers, https://www.ordnancesurvey.co.uk/products/os-open-rivers"
                 if cfg.burn_rivers else "not used"
             ),
-            "source_estuaries": (
-                est.sources_text(est_files) if estuaries is not None else "not used"),
-            "source_marine": (
-                marine.sources_text(m_files, est.sources_text(est_files).split(";")[0], est._retrieved)
-                if units is not None else "not used"),
+            "source_water_bodies": (
+                est.sources_text(est_files) + "; " + marine.sources_text(m_files, est._retrieved)
+                if wbs is not None else "not used"),
             "processing": json.dumps(
                 {"package": f"protected-area-watersheds {__version__}",
                  "cellsize_m": grid.cellsize, "bounds": cfg.bounds,
                  "burn_rivers": cfg.burn_rivers, "burn_depth_m": cfg.burn_depth,
-                 "nearshore_m": cfg.nearshore_m,
-                 "estuaries": cfg.estuaries, "estuary_min_ha": cfg.estuary_min_ha,
-                 "estuary_open_m": est.OPEN_M,
-                 "marine": cfg.marine, "marine_min_offshore_km2": marine.MIN_OFFSHORE_KM2,
-                 "marine_exit_to_coastal_m": marine.EXIT_TO_CW_M,
+                 "plume": cfg.plume, "plume_m": cfg.plume_m, "reach_m": cfg.reach_m,
+                 "near_m": seaward.NEAR_M,
                  "simplify_m": cfg.simplify}
             ),
         }

@@ -6,7 +6,6 @@ import logging
 import os
 import time
 from multiprocessing import get_context
-from pathlib import Path
 
 import numpy as np
 import shapely
@@ -15,23 +14,25 @@ from shapely.geometry import shape
 
 from .dem import Grid
 from .hydrology import NODATA, drop_clipped_seeds, upstream_cells
-from .marine import MIN_OFFSHORE_KM2, lookup_at
+from .plume import near_water
 from .sites import site_cells
 
 log = logging.getLogger(__name__)
 
 # Per-worker state (set by _init_worker).
 _G: Grid | None = None
-_DIRS: np.ndarray | None = None
+_DIRS: np.ndarray | None = None  # land D8 directions
 _ACC: np.ndarray | None = None
 _SEA: np.ndarray | None = None
-_OFFSHORE: np.ndarray | None = None
+_ROUTE: np.ndarray | None = None  # D8 on land, seaward routing on water (see plume.py)
+_WATER: np.ndarray | None = None
+_WB: np.ndarray | None = None  # water body label per cell (0 = none)
+_NOBLOCK: np.ndarray | None = None
 _VISITED: np.ndarray | None = None
 _QUEUE: np.ndarray | None = None
+_DIST: np.ndarray | None = None
 _SIMPLIFY = 0.0
-_ESTUARIES: list = []  # WKB of estuary polygons, indexed as in the tasks
-_ESTUARY_SEEDS: dict[int, np.ndarray] = {}  # per-worker cache
-_MARINE: dict | None = None  # marine drainage index and tables (see marine.py)
+_REACH = 0  # chamfer units (5 per cell)
 
 
 # Clip filter: see hydrology.drop_clipped_seeds.
@@ -39,55 +40,29 @@ CLIP_MAX_RUN = 3  # cells (150 m)
 CLIP_MIN_ACC = 400  # cells (1 km2)
 
 
-def _init_worker(grids: dict, grid: Grid, simplify: float, estuaries=(), marine=None) -> None:
-    global _G, _DIRS, _ACC, _SEA, _OFFSHORE, _VISITED, _QUEUE, _SIMPLIFY, _ESTUARIES, _MARINE
+def _init_worker(grids: dict, grid: Grid, simplify: float, reach_m: float = 0.0) -> None:
+    global _G, _DIRS, _ACC, _SEA, _ROUTE, _WATER, _WB, _NOBLOCK, _VISITED, _QUEUE, _DIST
+    global _SIMPLIFY, _REACH
     _G = grid
     # Memory-mapped and read-only: all workers share the page cache.
-    _DIRS, _ACC, _SEA, _OFFSHORE = (
-        np.asarray(np.load(grids[k], mmap_mode="r")).reshape(-1)
-        for k in ("d8", "acc", "sea", "offshore")
-    )
+    _DIRS, _ACC, _SEA = (np.asarray(np.load(grids[k], mmap_mode="r")).reshape(-1)
+                         for k in ("d8", "acc", "sea"))
     n = _DIRS.size
+    if "route" in grids:
+        _ROUTE, _WATER, _WB = (np.asarray(np.load(grids[k], mmap_mode="r")).reshape(-1)
+                               for k in ("route", "water", "wb"))
+    else:  # no plume rule: water is never crossed
+        _ROUTE = _DIRS
+        _WATER = ((_DIRS == NODATA) | (_SEA == 1)).astype(np.uint8)
+        _WB = None
     # Untouched pages of these buffers are never committed, so memory use
     # scales with the largest watershed, not with the grid.
+    _NOBLOCK = np.zeros(n, dtype=np.uint8)
     _VISITED = np.zeros(n, dtype=np.uint8)
     _QUEUE = np.empty(n, dtype=np.int32)
+    _DIST = np.full(n, -1, dtype=np.int32)
     _SIMPLIFY = simplify
-    _ESTUARIES = list(estuaries)
-    _ESTUARY_SEEDS.clear()
-    _MARINE = None
-    if marine is not None:
-        _MARINE = dict(marine)
-        for k in ("cells", "offsets", "zone", "lookup"):
-            _MARINE[k] = np.load(grids[f"marine_{k}" if f"marine_{k}" in grids else k], mmap_mode="r")
-        _MARINE["zone"] = np.asarray(_MARINE["zone"]).reshape(-1)
-
-
-def marine_units(all_cells: np.ndarray, coastal: tuple) -> tuple[tuple, tuple, np.ndarray]:
-    """OSPAR units a site covers offshore, and the land cells draining to its marine units.
-
-    ``coastal`` are the coastal water bodies the site covers.  Returns
-    ``(coastal, ospar, cells)``.
-    """
-    m = _MARINE
-    off = all_cells[((_DIRS[all_cells] == NODATA) | (_SEA[all_cells] == 1))
-                    & (m["zone"][all_cells] == 0)]
-    ospar: tuple = ()
-    if off.size:
-        r = off // _G.ncols
-        c = off - r * _G.ncols
-        u, n = np.unique(lookup_at(np.asarray(m["lookup"]), r, c), return_counts=True)
-        min_cells = MIN_OFFSHORE_KM2 * 1e6 / _G.cellsize ** 2
-        ospar = tuple(int(v) - 1 for v, k in zip(u, n) if v > 0 and k >= min_cells)
-    nc = m["n_coastal"]
-    labels = {i + 1 for i in coastal}
-    for j in ospar:
-        labels.add(nc + j + 1)
-        labels.update(i + 1 for i, f in enumerate(m["feeds"]) if j in f)
-    offs = m["offsets"]
-    parts = [np.asarray(m["cells"][offs[lab]:offs[lab + 1]]) for lab in sorted(labels)]
-    cells = np.concatenate(parts).astype(np.int64) if parts else np.empty(0, np.int64)
-    return coastal, ospar, cells
+    _REACH = round(5 * reach_m / grid.cellsize)
 
 
 def _polygon_seeds(geom) -> tuple[np.ndarray, int, int]:
@@ -105,12 +80,6 @@ def _polygon_seeds(geom) -> tuple[np.ndarray, int, int]:
             clipped = int((~keep).sum())
             seeds = seeds[keep]
     return seeds, clipped, n
-
-
-def estuary_seeds(i: int) -> np.ndarray:
-    if i not in _ESTUARY_SEEDS:
-        _ESTUARY_SEEDS[i] = _polygon_seeds(shapely.from_wkb(_ESTUARIES[i]))[0]
-    return _ESTUARY_SEEDS[i]
 
 
 def _has_extra(cells: np.ndarray, direct: np.ndarray, site: np.ndarray) -> bool:
@@ -141,43 +110,40 @@ def cells_to_polygon(cells: np.ndarray, grid: Grid):
 
 
 def delineate(task):
-    """Worker entry point: ``task = (key, code, name, wkb[, estuary_indices])``.
-
-    ``estuary_indices`` are the estuaries (see :mod:`.estuaries`) the site
-    covers part of; their cells are traced upstream together with the site's.
-    """
+    """Worker entry point: ``task = (key, code, name, wkb)``."""
     key, code, name, wkb = task[:4]
-    est = task[4] if len(task) > 4 else ()
-    coastal = task[5] if len(task) > 5 else ()
     t0 = time.perf_counter()
     geom = shapely.from_wkb(wkb)
     site_seeds, clipped, all_cells = _polygon_seeds(geom)
     n_seeds = int(all_cells.size)
-    # The site's own flow trace: land draining to it directly.
-    count = upstream_cells(_DIRS, _G.nrows, _G.ncols, site_seeds, _VISITED, _QUEUE, _OFFSHORE)
+    # The site's own flow trace: land draining into it without crossing water.
+    count = upstream_cells(_ROUTE, _G.nrows, _G.ncols, site_seeds, _VISITED, _QUEUE, _WATER)
     direct = _QUEUE[:count].astype(np.int64)
-    in_sea = _SEA[direct] == 1
-    # Did water reach the site across open sea outside it?
-    via_sea = bool(np.setdiff1d(direct[in_sea], site_seeds, assume_unique=True).size)
-    direct = direct[~in_sea]
-    cells = direct
-    if est:
-        # Estuaries the site covers are traced upstream with it.
-        seeds = np.unique(np.concatenate([site_seeds] + [estuary_seeds(i) for i in est]))
-        count = upstream_cells(_DIRS, _G.nrows, _G.ncols, seeds, _VISITED, _QUEUE, _OFFSHORE)
-        cells = _QUEUE[:count].astype(np.int64)
-        # Open sea is not drawn as watershed: the near-shore sea is only a
-        # route, and sea inside the site is covered by the site polygon itself.
-        cells = cells[_SEA[cells] == 0]
-    ospar: tuple = ()
-    if _MARINE is not None and all_cells.size:
-        coastal, ospar, extra = marine_units(all_cells, coastal)
-        if extra.size:
-            cells = np.union1d(cells, extra)
-    if not via_sea and cells.size > direct.size:
-        # Land added by the estuary or marine rules that is not in the site's
-        # own trace (or the site itself) reaches it only across tidal water or sea.
-        via_sea = _has_extra(cells, direct, all_cells)
+    seeds = site_seeds
+    if _WB is not None and _REACH > 0:
+        # Rivers whose seaward path passes within the reach of the water the site
+        # covers (cells whose centre is in the site) also reach it.
+        centre, touched = site_cells(geom, _G)
+        centre = centre[~touched]
+        near = near_water(centre[_WATER[centre] == 1].astype(np.int64), _WATER,
+                          _G.nrows, _G.ncols, _REACH, _DIST, _QUEUE)
+        if near.size:
+            seeds = np.union1d(site_seeds, near)
+    if seeds is site_seeds:
+        traced = direct
+    else:
+        count = upstream_cells(_ROUTE, _G.nrows, _G.ncols, seeds, _VISITED, _QUEUE, _NOBLOCK)
+        traced = _QUEUE[:count].astype(np.int64)
+    # Open sea is not drawn as watershed: it is only a route, and sea inside the
+    # site is covered by the site polygon itself.
+    keep = (_SEA[traced] == 0) & (_DIRS[traced] != NODATA)
+    cells = traced[keep]
+    wb: tuple = ()
+    if _WB is not None:
+        lab = _WB[traced[_WATER[traced] == 1]]
+        wb = tuple(int(v) for v in np.unique(lab[lab > 0]))
+    # Land not in the site's own trace reaches it only across tidal water or sea.
+    via_sea = cells.size > direct.size and _has_extra(cells, direct, all_cells)
     if cells.size:
         ws = cells_to_polygon(cells, _G)
         if _SIMPLIFY > 0:
@@ -194,18 +160,16 @@ def delineate(task):
         "site_name": name,
         "site_cells": n_seeds,
         "clipped_cells": clipped,
-        "estuaries": tuple(est),
-        "coastal": tuple(coastal),
-        "ospar": tuple(ospar),
+        "water_bodies": wb,
         "watershed_cells": int(cells.size),
-        "via_sea": via_sea,
+        "via_sea": bool(via_sea),
         "wkb": shapely.to_wkb(ws),
         "seconds": time.perf_counter() - t0,
     }
 
 
 def delineate_all(tasks, grids: dict, grid: Grid, workers: int, simplify: float = 0.0,
-                  estuaries=(), marine=None):
+                  reach_m: float = 0.0):
     """Delineate all ``tasks`` in a pool of worker processes.
 
     Yields result dicts as they complete.  Tasks should be ordered largest
@@ -213,5 +177,5 @@ def delineate_all(tasks, grids: dict, grid: Grid, workers: int, simplify: float 
     """
     workers = max(1, min(workers, os.cpu_count() or 1))
     ctx = get_context("fork")
-    with ctx.Pool(workers, _init_worker, ({k: str(v) for k, v in grids.items()}, grid, simplify, list(estuaries), marine)) as pool:
+    with ctx.Pool(workers, _init_worker, ({k: str(v) for k, v in grids.items()}, grid, simplify, reach_m)) as pool:
         yield from pool.imap_unordered(delineate, tasks, chunksize=1)
