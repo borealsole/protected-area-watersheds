@@ -122,7 +122,7 @@ def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = Non
                 "downloads": [
                     {"format": fmt, "href": f"downloads/{f.name}", "bytes": f.stat().st_size}
                     for fmt, f in (("GeoParquet", downloads / pq_path.name),
-                                   ("GeoPackage", downloads / pq_path.with_suffix(".gpkg").name))
+                                   ("GeoPackage (zip)", downloads / (pq_path.with_suffix(".gpkg").name + ".zip")))
                 ],
                 "sites": rows,
             })

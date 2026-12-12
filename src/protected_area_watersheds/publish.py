@@ -93,12 +93,16 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
     return out
 
 
-def write_geopackages(outdir: Path, dest: Path | None = None) -> list[Path]:
+def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = False) -> list[Path]:
     """Write a GeoPackage copy of each GeoParquet layer in ``outdir`` (into ``dest``).
 
     The 1 m GeoPackages are too large to keep in git (over GitHub's 100 MB file limit), so
-    only the GeoParquet files are committed and the web map build makes these copies.
+    only the GeoParquet files are committed and the web map build makes these copies.  With
+    ``zipped`` each is packed into ``<name>.gpkg.zip`` (about a quarter of the size) together
+    with ``LICENCE.md`` when ``outdir`` has one, and the bare ``.gpkg`` is removed.
     """
+    import zipfile
+
     import geopandas as gpd
 
     outdir = Path(outdir)
@@ -110,6 +114,14 @@ def write_geopackages(outdir: Path, dest: Path | None = None) -> list[Path]:
               if k not in (b"geo", b"ARROW:schema", b"pandas")}
         path = dest / src.with_suffix(".gpkg").name
         _write_geopackage(gpd.read_parquet(src), path, src.stem, md)
+        if zipped:
+            zpath = path.with_name(path.name + ".zip")
+            with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                z.write(path, path.name)
+                if (outdir / "LICENCE.md").exists():
+                    z.write(outdir / "LICENCE.md", "LICENCE.md")
+            path.unlink()
+            path = zpath
         log.info("wrote %s (%.1f MB)", path, path.stat().st_size / 1e6)
         written.append(path)
     return written
@@ -123,9 +135,10 @@ def main(argv=None) -> None:
     ap.add_argument("command", choices=["gpkg"])
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="directory of GeoParquet layers")
     ap.add_argument("--dest", type=Path, help="where to write the GeoPackages (default: --outdir)")
+    ap.add_argument("--zip", action="store_true", help="pack each GeoPackage into a .gpkg.zip")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    write_geopackages(a.outdir, a.dest)
+    write_geopackages(a.outdir, a.dest, zipped=a.zip)
 
 
 if __name__ == "__main__":

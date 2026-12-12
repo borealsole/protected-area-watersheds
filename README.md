@@ -18,8 +18,9 @@ area polygon**, not only into one outlet point. It is unioned with the site poly
 Four layers in [`outputs/`](outputs/), in British National Grid (EPSG:27700), with one row
 per site, as **GeoParquet** (v1.1, zstd). The [web map](#web-map) also offers each layer as a
 **GeoPackage** (identical content, for software that cannot read GeoParquet, e.g. ArcGIS or
-QGIS before 3.30). The GeoPackages are too large to keep in git, so the web map build makes them;
-to make them locally, run `python -m protected_area_watersheds.publish gpkg`.
+QGIS before 3.30). The GeoPackages are too large to keep in git, so the web map build makes them
+and offers them zipped (about a quarter of the size); to make them locally, run
+`python -m protected_area_watersheds.publish gpkg` (add `--zip` for the zipped copies).
 
 | File | Sites |
 |---|---|

@@ -10,8 +10,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 rm -rf "$DEST"
 mkdir -p "$DEST/downloads"
 cp "$ROOT"/outputs/*.parquet "$ROOT/outputs/LICENCE.md" "$DEST/downloads/"
-# GeoPackages are not committed (too large for git); make them from the GeoParquet files.
-python -m protected_area_watersheds.publish gpkg --outdir "$ROOT/outputs" --dest "$DEST/downloads"
+# GeoPackages are not committed (too large for git); make zipped copies from the GeoParquet files.
+python -m protected_area_watersheds.publish gpkg --zip --outdir "$ROOT/outputs" --dest "$DEST/downloads"
 python "$ROOT/web/build_data.py" --outputs "$ROOT/outputs" --workdir "$WORK" --dest "$DEST/data" \
   --downloads "$DEST/downloads"
 cp "$ROOT/web/index.html" "$ROOT/web/app.js" "$ROOT/web/style.css" "$DEST/"
