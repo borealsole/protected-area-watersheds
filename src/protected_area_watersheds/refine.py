@@ -68,6 +68,7 @@ from rasterio.transform import from_origin
 
 from . import culverts
 from .hydrology import NODATA
+from .lidar_bands import label_paths_core
 from .lidar_bands import refine as band_refine
 from .lidar_dtm import PRODUCT, RESOLUTION, SEARCH_URL, YEAR, condition
 
@@ -347,7 +348,7 @@ def fill_from_nearest(values: np.ndarray, known: np.ndarray) -> np.ndarray:
 _W: dict = {}
 
 
-def _init(workdir: str, outdir: str, overrides: str | None = None):
+def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | None = None):
     wd = Path(workdir)
     rdir = wd / "refine"
     with open(rdir / "windows.pkl", "rb") as f:
@@ -356,6 +357,10 @@ def _init(workdir: str, outdir: str, overrides: str | None = None):
     if overrides:
         with open(overrides, "rb") as f:
             _W["over"] = pickle.load(f)
+    _W["exact"] = None
+    if exact:
+        with open(exact, "rb") as f:
+            _W["exact"] = pickle.load(f)
     _W["sites"] = gpd.read_parquet(rdir / "sites.parquet")
     _W["d8"], _W["sea"] = _coarse(wd)
     ex = culverts.england_extracts(rdir)
@@ -580,6 +585,64 @@ def process_window(key, zips: list[str]) -> dict:
     return _finish(key, stats, pieces)
 
 
+XBITS = 21  # global 1 m cell code: x << XBITS | y
+
+
+def exact_window(key, zips: list[str]) -> dict:
+    """Label every core cell of a window from its full 1 m flow path (no band, no margin
+    labels): the sites met before the path leaves the core, and where it leaves.
+
+    ``_W["exact"]`` maps the window to ``{"sites": [...], "masks": [...]}`` (packed 50 m
+    membership over the window, used for the river clip filter of the seeds and for cells
+    without DTM).  Writes ``refine/exact/<tx>_<ty>.npz`` per group of up to 64 sites:
+    ``out`` (sites met, as bits) and ``exit`` (global code of the cell where the path
+    leaves the core, -1 if it ends inside) for every core cell, row-major from the north.
+    """
+    t0 = time.time()
+    job = _W["exact"][key]
+    stats = {"window": list(key), "sites": len(job["sites"])}
+    w = window_dirs(key, zips)
+    odir = _W["rdir"] / "exact"
+    odir.mkdir(exist_ok=True)
+    if w is None:
+        stats["skipped"] = "no DTM in core"
+        return stats
+    core, bbox, dirs, rivers, nocov = (w[k] for k in ("core", "bbox", "dirs", "rivers", "nocov"))
+    del w
+    n1 = TILE + 2 * MARGIN
+    valid = dirs != NODATA
+    active = valid.astype(np.uint8)
+    river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
+    sites = _W["sites"]
+    rr, cc = np.mgrid[0:n1, 0:n1]
+    code = ((bbox[0] + cc.astype(np.int64)) << XBITS) | (bbox[3] - 1 - rr.astype(np.int64))
+    del rr, cc
+    for g0 in range(0, len(job["sites"]), 64):
+        ids = job["sites"][g0:g0 + 64]
+        base50 = np.zeros((WIN, WIN), np.uint64)
+        bits = np.zeros(n1 * n1, np.uint64)
+        for b, (i, packed) in enumerate(zip(ids, job["masks"][g0:g0 + 64])):
+            m = np.unpackbits(packed)[:WIN * WIN].reshape(WIN, WIN).astype(bool)
+            base50[m] |= np.uint64(1 << b)
+            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, m, river50)
+            if seeds.size:
+                bits[seeds] |= np.uint64(1 << b)
+        base = _up(base50).reshape(-1)
+        out = np.zeros(n1 * n1, np.uint64)
+        exits = np.full(n1 * n1, -1, np.int64)
+        label_paths_core(dirs, n1, n1, active, base, bits, MARGIN, MARGIN + TILE, MARGIN, MARGIN + TILE,
+                         out, exits, np.zeros(n1 * n1, np.uint8), np.empty(n1 * n1, np.int32))
+        out = np.where(valid, out, np.where(nocov.reshape(-1), base, np.uint64(0)))
+        ex = np.where(exits >= 0, code.reshape(-1)[np.maximum(exits, 0)], -1)
+        sl = (slice(MARGIN, MARGIN + TILE), slice(MARGIN, MARGIN + TILE))
+        np.savez_compressed(odir / f"{key[0]}_{key[1]}_{g0 // 64}.npz", sites=np.asarray(ids),
+                            out=out.reshape(n1, n1)[sl], exit=ex.reshape(n1, n1)[sl])
+        del out, exits, ex, bits, base
+    stats["seconds"] = round(time.time() - t0, 1)
+    (odir / f"{key[0]}_{key[1]}.json").write_text(json.dumps(stats))
+    return stats
+
+
 def _polygonise(core_l: np.ndarray, core, site_idx: list[int]) -> list:
     uniq, inv = np.unique(core_l, return_inverse=True)
     inv = inv.reshape(core_l.shape).astype(np.int32)
@@ -612,7 +675,7 @@ def _finish(key, stats, pieces) -> dict:
 
 def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
         max_cached: int = 400, limit: int | None = None, only=None,
-        overrides: Path | None = None, done_dir: Path | None = None) -> None:
+        overrides: Path | None = None, done_dir: Path | None = None, exact: Path | None = None) -> None:
     """Refine every window (resumable: finished windows are skipped).
 
     With ``overrides`` (a stitching pass), ``only`` lists the windows to (re)process,
@@ -630,7 +693,8 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     done_dir.mkdir(parents=True, exist_ok=True)
     keys = [k for k in prep["windows"] if k in index]
     if only is not None:
-        keys = [k for k in set(only) if k in index] if overrides else [k for k in keys if k in set(only)]
+        keys = ([k for k in set(only) if k in index] if overrides or exact
+                else [k for k in keys if k in set(only)])
     keys.sort(key=lambda k: (k[1], k[0]))
     keys = [k for k in keys if not (done_dir / f"{k[0]}_{k[1]}.json").exists()]
     if limit:
@@ -706,7 +770,8 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     # forkserver: the downloader thread is running, so do not fork this process
     ctx = get_context("forkserver")
     with ProcessPoolExecutor(workers, mp_context=ctx, initializer=_init,
-                             initargs=(str(workdir), str(outdir), str(overrides) if overrides else None),
+                             initargs=(str(workdir), str(outdir), str(overrides) if overrides else None,
+                                       str(exact) if exact else None),
                              max_tasks_per_child=25) as pool:
         while pending or inflight:
             if len(inflight) < workers + 1 and pending:
@@ -722,7 +787,7 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
                         if k in state["failed"]:
                             continue
                         zips = [str(dl.path(t)) for t in tiles if t in ready]
-                        inflight[pool.submit(process_window, k, zips)] = k
+                        inflight[pool.submit(exact_window if exact else process_window, k, zips)] = k
                     state["head"] = len(keys) - len(pending)
             if not inflight:
                 time.sleep(2)
@@ -732,7 +797,7 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
                 k = inflight.pop(fut)
                 try:
                     st = fut.result()
-                    if overrides:
+                    if overrides or exact:
                         (done_dir / f"{k[0]}_{k[1]}.json").write_text(json.dumps(st))
                     n_done += 1
                     if n_done % 10 == 0 or st.get("skipped"):
