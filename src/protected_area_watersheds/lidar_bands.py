@@ -163,3 +163,56 @@ def refine(dirs, nrows, ncols, active, base, bits, max_rounds=20):
         expanded += expand_upstream(dirs, nrows, ncols, leaks, active, queue, seen)
     labels = np.where(active != 0, out, base)
     return labels, seen, rounds, expanded
+
+
+@njit(cache=True)
+def label_paths_core(dirs, nrows, ncols, active, base, bits, r0, r1, c0, c1,
+                     out, exits, done, stack):
+    """Like :func:`label_paths`, but only for active cells of the core rows ``r0:r1``,
+    columns ``c0:c1``, and a path stops where it leaves the core.
+
+    ``out`` gets the sites met on the path (plus ``base`` of the inactive core cell
+    where it ends, if any); ``exits`` the window index of the first cell outside the
+    core that the path enters, or -1 if the path ended inside the core.  The
+    signature of a cell is then ``out | signature(exit)``, where the signature of
+    the exit cell is decided by the neighbouring window that holds it in its core.
+    """
+    for r in range(r0, r1):
+        for col in range(c0, c1):
+            c = r * ncols + col
+            if active[c] == 0 or done[c] != 0:
+                continue
+            top = 0
+            i = c
+            lab = np.uint64(0)
+            ex = -1
+            while True:
+                ri = i // ncols
+                ci = i - ri * ncols
+                if ri < r0 or ri >= r1 or ci < c0 or ci >= c1:
+                    ex = i
+                    break
+                if active[i] == 0:
+                    lab = base[i]
+                    break
+                if done[i] != 0:
+                    lab = out[i]
+                    ex = exits[i]
+                    break
+                stack[top] = i
+                top += 1
+                d = dirs[i]
+                if d >= 8:
+                    break
+                rr = ri + DROW[d]
+                cc = ci + DCOL[d]
+                if rr < 0 or rr >= nrows or cc < 0 or cc >= ncols:
+                    break
+                i = rr * ncols + cc
+            for t in range(top - 1, -1, -1):
+                j = stack[t]
+                lab = lab | bits[j]
+                out[j] = lab
+                exits[j] = ex
+                done[j] = 1
+    return out
