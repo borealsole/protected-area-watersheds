@@ -491,7 +491,12 @@ prototypes did not anticipate:
   tiles, which changed 634 watersheds (409 smaller, 225 larger) in one step.
 * **Stopping.** After the rebase and three more passes, seams still affected 521 sites,
   falling by about 10 a pass, so the last pass was stopped early. Watersheds with long
-  seams (88, see README) keep a 50 m boundary; 378 keep short seams, median 54 m.
+  seams (88 at that point) kept a 50 m boundary; 378 kept short seams, median 54 m.
+* **Reseat.** The estuary and marine rule was later replaced (README, steps 7–8), which
+  changed 547 50 m watersheds. A *reseat* step swapped them in and redrew only the 2,629
+  windows where a changed boundary moved, in one pass of 4.4 hours. Without further
+  stitching, 250 watersheds (115 of them over 1,000 km²) now keep a 50 m boundary and 281
+  keep short seams, median 111 m.
 * **Leighton Moss** comes out at 12.7 km², against 9.8 km² on the EA flow grid: the
   reedbed is pumped and sluiced, which neither the DTM nor the open culvert data describe.
   Hawes Water SSSI (10.3 km² against the EA grid's 10.4 km²) and the other test sites
