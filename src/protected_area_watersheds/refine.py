@@ -592,14 +592,16 @@ def exact_window(key, zips: list[str]) -> dict:
     """Label every core cell of a window from its full 1 m flow path (no band, no margin
     labels): the sites met before the path leaves the core, and where it leaves.
 
-    ``_W["exact"]`` maps the window to ``{"sites": [...], "masks": [...]}`` (packed 50 m
-    membership over the window, used for the river clip filter of the seeds and for cells
-    without DTM).  Writes ``refine/exact/<tx>_<ty>.npz`` per group of up to 64 sites:
+    ``_W["exact"]`` is an exact plan (see :func:`plan_exact`): its ``windows`` map the
+    window to ``{"sites": [...], "masks": [...]}`` (packed 50 m membership over the window,
+    used for the river clip filter of the seeds and for cells without DTM).  Writes
+    ``refine/exact/<tx>_<ty>_<tag>_<group>.npz`` per group of up to 64 sites:
     ``out`` (sites met, as bits) and ``exit`` (global code of the cell where the path
     leaves the core, -1 if it ends inside) for every core cell, row-major from the north.
     """
     t0 = time.time()
-    job = _W["exact"][key]
+    job = _W["exact"]["windows"][key]
+    tag = _W["exact"]["tag"]
     stats = {"window": list(key), "sites": len(job["sites"])}
     w = window_dirs(key, zips)
     odir = _W["rdir"] / "exact"
@@ -635,11 +637,10 @@ def exact_window(key, zips: list[str]) -> dict:
         out = np.where(valid, out, np.where(nocov.reshape(-1), base, np.uint64(0)))
         ex = np.where(exits >= 0, code.reshape(-1)[np.maximum(exits, 0)], -1)
         sl = (slice(MARGIN, MARGIN + TILE), slice(MARGIN, MARGIN + TILE))
-        np.savez_compressed(odir / f"{key[0]}_{key[1]}_{g0 // 64}.npz", sites=np.asarray(ids),
+        np.savez_compressed(odir / f"{key[0]}_{key[1]}_{tag}_{g0 // 64}.npz", sites=np.asarray(ids),
                             out=out.reshape(n1, n1)[sl], exit=ex.reshape(n1, n1)[sl])
         del out, exits, ex, bits, base
     stats["seconds"] = round(time.time() - t0, 1)
-    (odir / f"{key[0]}_{key[1]}.json").write_text(json.dumps(stats))
     return stats
 
 
@@ -692,6 +693,9 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     done_dir = Path(done_dir) if done_dir else workdir / "refine" / "pieces"
     done_dir.mkdir(parents=True, exist_ok=True)
     keys = [k for k in prep["windows"] if k in index]
+    if exact is not None:
+        with open(exact, "rb") as f:
+            only = list(pickle.load(f)["windows"])
     if only is not None:
         keys = ([k for k in set(only) if k in index] if overrides or exact
                 else [k for k in keys if k in set(only)])
@@ -1437,12 +1441,232 @@ def run_pass(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
         done_dir=pdir)
     (pdir / "done").touch()
 
+# --- exact joins across windows ------------------------------------------------
+#
+# Stitching passes hand 50 m margins from window to window, so a change crosses one
+# tile edge per pass, and two windows can keep each other's mistaken area alive.
+# Instead, exact_window labels every core cell from its own 1 m path until the path
+# leaves the core, and records the cell where it leaves; that cell lies on the outer
+# ring of a neighbouring core.  join_exact then follows these exits from window to
+# window, so each cell's sites come from its whole 1 m path, whatever the tiles.
+# Exits into windows outside the plan take the site's base (50 m) membership there.
+
+EXACT_PASSES = 3
+
+
+def _exact_tag(rdir: Path) -> int:
+    k = 1
+    while (rdir / "exact" / f"plan{k}.pkl").exists():
+        k += 1
+    return k
+
+
+def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int:
+    """Plan an exact pass for every watershed with seams (or ``sites``): all windows it
+    has 1 m pieces in, and the windows on both sides of each seam.  Returns the tag."""
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    (rdir / "exact").mkdir(exist_ok=True)
+    b50 = base50_dir(workdir, outdir)
+    with open(rdir / "windows.pkl", "rb") as f:
+        index = set(pickle.load(f)["index"])
+    p50 = base_layer(workdir, b50)
+    tag = _exact_tag(rdir)
+    g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M)
+    seams = seam_windows(g, p50, index, workers)
+    del g
+    gc.collect()
+    want: dict = {}
+    for key, ids in seams.items():
+        for i in ids:
+            if sites is None or i in sites:
+                want.setdefault(i, set()).add(key)
+    if tag > 1:  # later passes: only the windows a site does not have yet
+        prev = _exact_done(rdir)
+        want = {i: {k for k in keys if (k, i) not in prev} for i, keys in want.items()}
+        want = {i: keys for i, keys in want.items() if keys}
+    else:
+        for f in (rdir / "pieces").glob("*.parquet"):
+            key = tuple(map(int, f.stem.split("_")))
+            for i in pq.read_table(f, columns=["site"]).column("site").to_pylist():
+                if i in want:
+                    want[i].add(key)
+    windows: dict = {}
+    for i, keys in want.items():
+        geom = p50.geometry.values[i]
+        for key in keys & index:
+            e = windows.setdefault(key, {"sites": [], "masks": []})
+            e["sites"].append(int(i))
+            e["masks"].append(_window_mask(key, geom))
+    log.info("exact pass %d: %d watersheds with seams, %d windows, %d site-windows", tag, len(want),
+             len(windows), sum(len(v["sites"]) for v in windows.values()))
+    with open(rdir / "exact" / f"plan{tag}.part", "wb") as f:
+        pickle.dump({"tag": tag, "windows": windows}, f)
+    os.replace(rdir / "exact" / f"plan{tag}.part", rdir / "exact" / f"plan{tag}.pkl")
+    return tag
+
+
+def _exact_done(rdir: Path) -> dict:
+    """``{(window, site): npz path}`` of the latest exact labelling of each pair."""
+    out: dict = {}
+    for f in sorted((rdir / "exact").glob("*_*_*_*.npz"), key=lambda p: int(p.stem.split("_")[2])):
+        tx, ty, _, _ = map(int, f.stem.split("_"))
+        for i in np.load(f)["sites"]:
+            out[((tx, ty), int(i))] = f
+    return out
+
+
+def run_exact(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
+              max_cached: int = 400) -> None:
+    """Run the latest exact plan (resumable)."""
+    rdir = Path(workdir) / "refine"
+    tag = _exact_tag(rdir) - 1
+    plan = rdir / "exact" / f"plan{tag}.pkl"
+    run(workdir, outdir, workers, pause, max_cached, done_dir=rdir / "exact" / f"done{tag}", exact=plan)
+
+
+def _ring(a: np.ndarray) -> np.ndarray:
+    """Outer ring of a core array: top row, bottom row, left column, right column."""
+    return np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+
+
+def _ring_pos(r, c):
+    """Position on :func:`_ring` of core cell(s) ``(r, c)`` lying on the outer ring."""
+    n = TILE
+    r, c = np.asarray(r), np.asarray(c)
+    return np.where(r == 0, c, np.where(r == n - 1, n + c, np.where(c == 0, 2 * n + r, 3 * n + r)))
+
+
+MAX_HOPS = 64
+
+
+def member_codes(i: int, codes: np.ndarray, rings: dict, base_member) -> np.ndarray:
+    """Whether the 1 m path from each exit cell (global codes) reaches site ``i``.
+
+    ``rings`` maps ``(window, site)`` to ``(out, exit, bit)`` arrays over that window's core
+    ring (see :func:`_ring`); ``base_member(i, x, y)`` (vectorised) gives the membership in
+    windows not joined for the site.  A path is followed from ring to ring; one that has
+    not ended after :data:`MAX_HOPS` windows (window-local routing can loop across an
+    edge) takes the base membership of the cell it has reached.
+    """
+    codes = np.asarray(codes, np.int64)
+    res = np.zeros(codes.size, bool)
+    act = np.arange(codes.size)
+    cur = codes.copy()
+    mask = (1 << XBITS) - 1
+    for _ in range(MAX_HOPS):
+        if act.size == 0:
+            return res
+        x, y = cur >> XBITS, cur & mask
+        wx, wy = x // TILE, y // TILE
+        nxt_act, nxt_cur = [], []
+        wkey = wx * 100000 + wy
+        for w in np.unique(wkey):
+            sel = np.flatnonzero(wkey == w)
+            win = (int(wx[sel[0]]), int(wy[sel[0]]))
+            d = rings.get((win, i))
+            if d is None:
+                res[act[sel]] = base_member(i, x[sel], y[sel])
+                continue
+            out, ex, b = d
+            k = _ring_pos((win[1] + 1) * TILE - 1 - y[sel], x[sel] - win[0] * TILE)
+            hit = ((out[k] >> np.uint64(b)) & np.uint64(1)) == 1
+            res[act[sel[hit]]] = True
+            go = ~hit & (ex[k] >= 0)
+            nxt_act.append(act[sel[go]])
+            nxt_cur.append(ex[k][go])
+        act = np.concatenate(nxt_act) if nxt_act else np.zeros(0, np.int64)
+        cur = np.concatenate(nxt_cur) if nxt_cur else np.zeros(0, np.int64)
+    if act.size:
+        res[act] = base_member(i, cur >> XBITS, cur & mask)
+    return res
+
+
+_J: dict = {}
+
+
+def _join_group(f: str):
+    z = np.load(f)
+    ids = [int(i) for i in z["sites"]]
+    tx, ty = map(int, Path(f).stem.split("_")[:2])
+    latest = _J["latest"]
+    mine = [b for b, i in enumerate(ids) if latest[((tx, ty), i)] == Path(f)]
+    if not mine:
+        return (tx, ty), []
+    out, ex = z["out"], z["exit"]
+    uniq, inv = np.unique(ex, return_inverse=True)
+    add = np.zeros(uniq.size, np.uint64)
+    live = uniq >= 0
+    for b in mine:
+        m = member_codes(ids[b], uniq[live], _J["rings"], _J["base"])
+        add[np.flatnonzero(live)[m]] |= np.uint64(1 << b)
+    lab = out | add[inv.reshape(ex.shape)]
+    core = (tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
+    pieces = _polygonise(lab, core, ids)
+    return (tx, ty), [pieces[b] for b in mine]
+
+
+def join_exact(workdir: Path, outdir: Path, workers: int = 4) -> int:
+    """Join every exact labelling and write its pieces (replacing the site's pieces in
+    those windows).  Returns the number of site-windows written."""
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values
+    latest = _exact_done(rdir)
+    files = sorted(set(latest.values()))
+    rings: dict = {}
+    for n, f in enumerate(files, 1):
+        z = np.load(f)
+        tx, ty = map(int, f.stem.split("_")[:2])
+        ro, rx = _ring(z["out"]), _ring(z["exit"])
+        for b, i in enumerate(int(i) for i in z["sites"]):
+            if latest.get(((tx, ty), i)) == f:
+                rings[((tx, ty), i)] = (ro, rx, b)
+        if n % 500 == 0:
+            log.info("join: read %d / %d labellings", n, len(files))
+    log.info("join: %d labellings, %d site-windows", len(files), len(rings))
+    prepared: dict = {}
+
+    def base_member(i, x, y):
+        g = prepared.get(i)
+        if g is None:
+            g = prepared[i] = p50[i]
+            shapely.prepare(g)
+        return shapely.contains_xy(g, x + 0.5, y + 0.5)
+
+    _J.update(rings=rings, base=base_member, latest=latest)
+    new: dict = {}
+    with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
+        for n, (key, pieces) in enumerate(ex.map(_join_group, [str(f) for f in files], chunksize=1), 1):
+            for i, wkb in pieces:
+                new.setdefault(key, {})[i] = wkb
+            if n % 500 == 0:
+                log.info("join: polygonised %d / %d", n, len(files))
+    _J.clear()
+    written = 0
+    pdir = rdir / "pieces"
+    for key, got in new.items():
+        f = pdir / f"{key[0]}_{key[1]}.parquet"
+        t = pq.read_table(f).to_pydict() if f.exists() else {"site": [], "wkb": []}
+        keep = [(s, w) for s, w in zip(t["site"], t["wkb"]) if s not in got]
+        keep += [(i, w) for i, w in got.items() if not shapely.from_wkb(w).is_empty]
+        written += len(got)
+        tbl = pa.table({"site": pa.array([s for s, _ in keep], pa.int32()),
+                        "wkb": pa.array([w for _, w in keep], pa.binary())})
+        pq.write_table(tbl, f.with_suffix(".part"), compression="zstd")
+        os.replace(f.with_suffix(".part"), f)
+    log.info("join: wrote %d site-windows in %d windows", written, len(new))
+    return written
+
+
+
 def main(argv=None) -> None:
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
-    ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble"])
+    ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
+                                        "exact-plan", "exact-run", "exact-join"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
     ap.add_argument("--workers", type=int, default=3)
@@ -1464,6 +1688,12 @@ def main(argv=None) -> None:
         reseat(a.workdir, a.new)
     elif a.command == "pass":
         run_pass(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
+    elif a.command == "exact-plan":
+        plan_exact(a.workdir, a.outdir, a.workers)
+    elif a.command == "exact-run":
+        run_exact(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
+    elif a.command == "exact-join":
+        join_exact(a.workdir, a.outdir, a.workers)
     else:
         from .publish import write_refined
         write_refined(a.workdir, a.outdir, workers=a.workers)

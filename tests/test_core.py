@@ -490,3 +490,70 @@ def test_seam_length_counts_only_tile_edges_off_the_50m_boundary():
     g = shapely.box(0, 0, TILE, TILE)
     assert abs(_seam_length(g, p50, {(0, 0), (1, 0)}) - TILE) < 1
     assert _seam_length(p50, p50, {(0, 0), (1, 0)}) == 0
+
+
+def test_exact_windows_join_to_the_whole_grid_answer():
+    """Two windows labelled separately and joined through their exits match one labelling
+    of the whole grid, including a site whose catchment crosses the window edge."""
+    import numpy as np
+
+    from protected_area_watersheds.hydrology import DCOL, DROW
+    from protected_area_watersheds.lidar_bands import label_paths, label_paths_core
+
+    rng = np.random.default_rng(3)
+    nr, nc = 30, 60
+    z = rng.random((nr, nc)) + np.linspace(60, 0, nc)[None, :] + np.abs(np.arange(nr) - 15)[:, None] * 0.5
+    dirs = np.full(nr * nc, 8, np.uint8)
+    for r in range(nr):
+        for c in range(nc):
+            best, bd = z[r, c], 8
+            for d in range(8):
+                rr, cc = r + DROW[d], c + DCOL[d]
+                if 0 <= rr < nr and 0 <= cc < nc and z[rr, cc] < best:
+                    best, bd = z[rr, cc], d
+            dirs[r * nc + c] = bd
+    bits = np.zeros(nr * nc, np.uint64)
+    bits[np.arange(nr) * nc + 45] = 1  # a site across the right window, fed from the left one
+    bits[rng.random(nr * nc) < 0.02] |= 2
+    act, base = np.ones(nr * nc, np.uint8), np.zeros(nr * nc, np.uint64)
+    full = np.zeros(nr * nc, np.uint64)
+    label_paths(dirs, nr, nc, act, base, bits, full, np.zeros(nr * nc, np.uint8), np.empty(nr * nc, np.int32))
+    out, ex = np.zeros(nr * nc, np.uint64), np.full(nr * nc, -1, np.int64)
+    done, st = np.zeros(nr * nc, np.uint8), np.empty(nr * nc, np.int32)
+    for c0, c1 in ((0, 30), (30, 60)):
+        label_paths_core(dirs, nr, nc, act, base, bits, 0, nr, c0, c1, out, ex, done, st)
+
+    def sig(i):
+        lab = np.uint64(0)
+        while True:
+            lab |= out[i]
+            if ex[i] < 0:
+                return lab
+            i = int(ex[i])
+
+    joined = np.array([sig(i) for i in range(nr * nc)], np.uint64)
+    assert (ex >= 0).any() and (joined == full).all()
+    assert (full.reshape(nr, nc)[:, :30] & 1).sum() > 0
+
+
+def test_member_codes_follows_rings_across_windows():
+    from protected_area_watersheds import refine as R
+
+    T, XB = R.TILE, R.XBITS
+    n = 4 * T
+    y = T - 1 - 10
+    e_in = (T << XB) | y  # first cell of window (1,0), on its left column, row 10
+    e_far = ((2 * T) << XB) | y  # a cell in a window outside the join
+    out0, ex0 = np.zeros(n, np.uint64), np.full(n, -1, np.int64)
+    out1, ex1 = np.zeros(n, np.uint64), np.full(n, -1, np.int64)
+    rings = {((0, 0), 7): (out0, ex0, 0), ((1, 0), 7): (out1, ex1, 0)}
+    codes = np.array([e_in, e_far])
+    def outside(i, x, yy):
+        return np.asarray(x) >= 2 * T
+    out1[int(R._ring_pos(10, 0))] = 1  # in window (1,0) that cell reaches the site
+    assert R.member_codes(7, codes, rings, outside).tolist() == [True, True]
+    out1[int(R._ring_pos(10, 0))] = 0
+    assert R.member_codes(7, codes, rings, outside).tolist() == [False, True]
+    # the path goes on into window (2,0), outside the join: base membership there
+    ex1[int(R._ring_pos(10, 0))] = e_far
+    assert R.member_codes(7, codes, rings, outside).tolist() == [True, True]
