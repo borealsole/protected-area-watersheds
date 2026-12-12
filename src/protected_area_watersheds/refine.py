@@ -616,9 +616,6 @@ def exact_window(key, zips: list[str]) -> dict:
     active = valid.astype(np.uint8)
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
     sites = _W["sites"]
-    rr, cc = np.mgrid[0:n1, 0:n1]
-    code = ((bbox[0] + cc.astype(np.int64)) << XBITS) | (bbox[3] - 1 - rr.astype(np.int64))
-    del rr, cc
     for g0 in range(0, len(job["sites"]), 64):
         ids = job["sites"][g0:g0 + 64]
         base50 = np.zeros((WIN, WIN), np.uint64)
@@ -634,12 +631,17 @@ def exact_window(key, zips: list[str]) -> dict:
         exits = np.full(n1 * n1, -1, np.int64)
         label_paths_core(dirs, n1, n1, active, base, bits, MARGIN, MARGIN + TILE, MARGIN, MARGIN + TILE,
                          out, exits, np.zeros(n1 * n1, np.uint8), np.empty(n1 * n1, np.int32))
-        out = np.where(valid, out, np.where(nocov.reshape(-1), base, np.uint64(0)))
-        ex = np.where(exits >= 0, code.reshape(-1)[np.maximum(exits, 0)], -1)
+        del bits
         sl = (slice(MARGIN, MARGIN + TILE), slice(MARGIN, MARGIN + TILE))
+        out = np.where(valid, out, np.where(nocov.reshape(-1), base, np.uint64(0))).reshape(n1, n1)[sl].copy()
+        del base
+        ex = exits.reshape(n1, n1)[sl].copy()
+        del exits
+        hit = ex >= 0  # window index -> global cell code
+        ex[hit] = ((bbox[0] + ex[hit] % n1) << XBITS) | (bbox[3] - 1 - ex[hit] // n1)
         np.savez_compressed(odir / f"{key[0]}_{key[1]}_{tag}_{g0 // 64}.npz", sites=np.asarray(ids),
-                            out=out.reshape(n1, n1)[sl], exit=ex.reshape(n1, n1)[sl])
-        del out, exits, ex, bits, base
+                            out=out, exit=ex)
+        del out, ex
     stats["seconds"] = round(time.time() - t0, 1)
     return stats
 
