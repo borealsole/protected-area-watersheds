@@ -50,7 +50,7 @@ def _tiles(ws_path: Path, site_path: Path, out: Path, name: str) -> int:
     cmd = [
         "tippecanoe", "-e", str(out), "--force", "--quiet", "--no-progress-indicator",
         "-n", name, "-A", ("© Natural England copyright. Contains OS data © Crown copyright and database right 2026. "
-               "Contains Environment Agency and Natural Resources Wales information. OSPAR assessment units. "
+               "Contains Environment Agency and Natural Resources Wales information. "
                "Culverts and bridges © OpenStreetMap contributors (ODbL)."),
         f"-Z{MINZOOM}", f"-z{MAXZOOM}",
         "--no-tile-compression",
@@ -111,7 +111,6 @@ def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = Non
                     r.ne_url.removeprefix(NE_SITE_URL),
                     r.estuaries,
                     getattr(r, "coastal_waters", ""),
-                    getattr(r, "marine_areas", ""),
                 ])
             index["designations"].append({
                 "key": key, "short": SHORT[key], "label": ds.plural, "singular": ds.designation,
@@ -119,7 +118,7 @@ def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = Non
                 "minzoom": MINZOOM, "maxzoom": MAXZOOM,
                 "fields": ["code", "name", "site_ha", "ws_km2", "via_sea", "clipped",
                            "ws_bbox", "site_bbox", "ne_code", "estuaries",
-                           "coastal_waters", "marine_areas"],
+                           "coastal_waters"],
                 "downloads": [
                     {"format": fmt, "href": f"downloads/{f.name}", "bytes": f.stat().st_size}
                     for fmt, f in (("GeoParquet", downloads / pq_path.name),

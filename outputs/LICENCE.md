@@ -3,7 +3,7 @@
 The GeoParquet (`.parquet`) files in this directory, and the GeoPackage (`.gpkg`) copies made from them for the web map, are derived from the datasets listed below.
 They are published under the **Open Government Licence v3.0**
 (<https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/>),
-as the source licences require (the OSPAR data carry no copyright restriction).
+as the source licences require.
 
 The watershed boundaries were redrawn at 1 m using culverts and bridges from
 OpenStreetMap. OpenStreetMap data is licensed under the
@@ -20,7 +20,6 @@ If you use or redistribute these files, include this attribution:
 > Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights
 > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
 > Database Right.
-> OSPAR assessment units © OSPAR Commission (copyright waived).
 > Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
 > River Obstacles © Environment Agency copyright and/or database right 2021.
 > © OpenStreetMap contributors. © Overture Maps Foundation.
@@ -42,10 +41,9 @@ If you use or redistribute these files, include this attribution:
 | [LIDAR Composite Digital Terrain Model (DTM) – 1m, 2022](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc) | Environment Agency (Defra Survey Data Download) | OGL v3.0 | 1 m watershed boundaries |
 | [River Obstacles](https://river-obstacles-theriverstrust.hub.arcgis.com/) (culverts) | Environment Agency and the Rivers Trust | OGL v3.0 | culverts opened in the 1 m DTM |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) culverted waterways, road and rail bridges, and waterways under bridges, read from the [Overture Maps](https://overturemaps.org/) release 2026-11-18.0 | OpenStreetMap contributors; Overture Maps Foundation | ODbL v1.0 | culverts and bridges opened in the 1 m DTM (Produced Work) |
-| [OSPAR Concentration of Nutrients Assessment Units (QSR 2023), v002](https://odims.ospar.org/en/submissions/ospar_nutrient_concentrations_au_2022_06_002/) | OSPAR Commission (ODIMS) | copyright waived | offshore receiving waters |
 
 The watersheds are a modelled product. They do not represent an official
 designation or boundary of Natural England, Ordnance Survey, the Environment
-Agency, Natural Resources Wales, OSPAR, the Rivers Trust, OpenStreetMap, the Overture
+Agency, Natural Resources Wales, the Rivers Trust, OpenStreetMap, the Overture
 Maps Foundation or any other body,
 and no endorsement by them is implied. They are provided as is, with no warranty.

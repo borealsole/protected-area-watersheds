@@ -40,7 +40,6 @@
         neUrl: idx.ne_url + encodeURIComponent(r[f.ne_code]),
         estuaries: f.estuaries === undefined ? "" : r[f.estuaries],
         coastal: f.coastal_waters === undefined ? "" : r[f.coastal_waters],
-        marine: f.marine_areas === undefined ? "" : r[f.marine_areas],
       }));
       d.byCode = new Map(d.rows.map((r) => [r.code, r]));
       for (const r of d.rows) r.search = `${r.name} ${r.code}`.toLowerCase();
@@ -261,18 +260,15 @@
     if (row.estuaries) {
       const li = el("li");
       li.append(el("span", "flag", "estuary"),
-        ` Covers part of ${row.estuaries.includes(";") ? "these estuaries" : "an estuary"}, so it includes every catchment draining into ${row.estuaries.includes(";") ? "them" : "it"}: `,
+        ` Rivers reach the site through ${row.estuaries.includes(";") ? "these estuaries" : "this estuary"}: `,
         el("strong", null, row.estuaries.split("; ").join(", ")), ".");
       notes.append(li);
     }
-    if (row.coastal || row.marine) {
+    if (row.coastal) {
       const li = el("li");
-      const parts = [];
-      if (row.coastal) parts.push(`coastal waters ${row.coastal.split("; ").join(", ")}`);
-      if (row.marine) parts.push(`offshore OSPAR areas ${row.marine.split("; ").join(", ")}`);
-      li.append(el("span", "flag", "marine"),
-        " Includes all land draining to the part of the sea the site covers: ",
-        el("strong", null, parts.join("; ")), ".");
+      li.append(el("span", "flag", "coastal"),
+        ` Water reaches the site through ${row.coastal.includes(";") ? "these coastal waters" : "this coastal water"}: `,
+        el("strong", null, row.coastal.split("; ").join(", ")), ".");
       notes.append(li);
     }
     box.append(notes);
@@ -440,7 +436,7 @@
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
       customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026. " +
-        "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. Offshore areas: OSPAR. " +
+        "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. " +
         "1 m boundaries: EA LIDAR Composite DTM; culverts and bridges © OpenStreetMap contributors (ODbL), EA River Obstacles",
     }));
     map.on("style.load", addOverlays);

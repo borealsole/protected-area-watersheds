@@ -37,14 +37,12 @@ to make them locally, run `python -m protected_area_watersheds.publish gpkg`.
 | `site_area_ha` | area of the (dissolved) site polygon |
 | `site_cells` | number of 50 m DEM cells representing the site (steps 1–8) |
 | `clipped_cells` | site cells dropped because they only clip a passing river (see method, step 4) |
-| `estuaries` | estuaries the site covers part of, whose whole catchments are included (see method, step 7); `; `-separated, empty if none |
+| `estuaries` | estuaries (WFD transitional water bodies) through which water reaches the site (see method, steps 7–8); `; `-separated, empty if none |
 | `estuary_ids` | WFD water body IDs of those estuaries |
-| `coastal_waters` | WFD coastal water bodies the site covers part of, whose whole drainage is included (see method, step 8) |
+| `coastal_waters` | WFD coastal water bodies through which water reaches the site (steps 7–8) |
 | `coastal_water_ids` | WFD water body IDs of those coastal water bodies |
-| `marine_areas` | OSPAR nutrient assessment units the site covers at least 1 km² of beyond the WFD coastal zone, whose whole drainage is included (step 8) |
-| `marine_area_ids` | OSPAR IDs of those units |
 | `watershed_cells` | number of 50 m land cells in the 50 m watershed (site cells included) |
-| `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through the near-shore sea (step 6), or added by the estuary or marine rules (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
+| `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
 | `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
 | `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 88 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 7 that lie outside the LIDAR coverage or are the site itself |
@@ -94,52 +92,40 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
    are kept.
 6. **Sea handling.** Terrain 50 represents sea inside coastal tiles as a constant-value
    flat. Flats at or below 2 m that touch the open-sea edge of the data are classed as
-   open sea. Open sea is never drawn as watershed. Upstream tracing does not cross open
-   sea more than 500 m from land, because flat routing there is arbitrary and would let a
-   coastal site inherit catchments whose water only passes it offshore. Harbours, inlets
-   and river mouths stay connected.
-7. **Estuaries.** In an estuary, D8 sends each river along one arbitrary path across the
-   tidal flats to the sea, but tides mix its water through the whole estuary. A site
-   covering only part of an estuary (one shore, a saltmarsh, the mouth) would otherwise
-   miss rivers whose path happens to bypass it. An example is the Coquet at Amble, which
-   leaves through a gap in Northumberland Shore SSSI. So when a site covers part of an
-   estuary, every cell of the estuary is traced upstream with the site, and the watershed
-   includes **every catchment draining into that estuary**. Estuaries are the Water
-   Framework Directive *transitional* water bodies, excluding saline lagoons. In England
-   they come from the Environment Agency's Cycle 4 (2025) full-resolution layer; Natural
-   Resources Wales' Cycle 3 layer adds the Dee, Wye, Usk and Severn Lower. A site
-   "covers part" of an estuary when their overlap has at least 1 ha in parts at least one
-   cell (50 m) wide. This ignores boundary slivers where the two datasets trace the same
-   shoreline or tidal limit slightly differently. The clip filter of step 4 still applies
-   to non-tidal confluences: the River Mease SAC does not receive the Trent. 213 sites
-   cover part of at least one of the 122 estuaries.
-8. **Marine and coastal sites.** A site that covers part of the sea receives the land
-   draining to **that part of the sea**, not only the land whose D8 path crosses it. The
-   sea is divided into receiving waters at two scales:
-   * **Coastal water bodies**: the WFD *coastal* water bodies, which extend about one
-     nautical mile offshore (Environment Agency Cycle 4 layer, plus Natural Resources
-     Wales' Cycle 3 layer for the Welsh side of the Dee and Severn; 74 in all). Every land
-     cell is labelled with the coastal water body its D8 path first reaches, whether through
-     a river, an estuary or overland flow straight off a cliff. Paths that leave the DEM
-     coast elsewhere go to the coastal water body within 2 km.
-   * **Offshore areas**: the
-     [OSPAR](https://www.ospar.org/) eutrophication (nutrient concentration) assessment
-     units of the Quality Status Report 2023, which group waters receiving the same
-     nutrient inputs, delimited using salinity, modelled river plumes and circulation (for example the Humber and Wash plume, the Thames plume, the Liverpool Bay
-     plume). Each coastal water body feeds the unit(s) that hold at least 10% of its area
-     or its majority, so the Humber's drainage reaches the Humber plume unit. Land
-     draining straight to an unmapped coast goes to the nearest unit by sea.
+   open sea. Open sea is never drawn as watershed.
+7. **Freshwater routes to the sea** ([`plume.py`](src/protected_area_watersheds/plume.py)).
+   D8 routing across tidal flats and flat sea is arbitrary, so it is replaced in the water
+   by a route that follows river water out to sea. *Water* is open sea plus every cell
+   touched by a Water Framework Directive transitional (estuary) or coastal water body:
+   the Environment Agency's Cycle 4 (2025) full-resolution layer, plus Natural Resources
+   Wales' Cycle 3 layers for the Dee, Wye, Usk and Severn. Each water cell drains along
+   the shortest path through water to the open sea beyond the coastal zone (the coastal
+   water bodies, about one nautical mile wide, plus anything within 1,852 m of land) and a
+   further 5 km. A river therefore leaves down its estuary, out through the mouth and
+   straight offshore, and is never carried along the coast, back up another estuary or
+   into a neighbouring bay by tides or currents. Land keeps its D8 directions.
+8. **Estuary, coastal and marine sites.** A site's water cells (cells whose centre lies in
+   both the site and an estuary, coastal water body or the sea), together with all water
+   within 1 km of them, are traced upstream with the site through the routes of step 7.
+   A site therefore receives a river when the river's route to the sea passes through or
+   within 1 km of water the site covers, and does not when the river reaches the sea
+   elsewhere. Examples:
+   * The Wash SPA receives the Witham, Welland, Nene and Great Ouse (16,500 km²), and
+     Greater Wash SPA also the Humber, whose route out passes through it (46,400 km²).
+   * Chichester and Langstone Harbours SPA receives only the land draining into the two
+     harbours (414 km²), not the Solent's rivers.
+   * Liverpool Bay SPA receives the Mersey, Dee, Ribble and the other rivers entering the
+     bay (16,500 km²), not west Wales or Scotland.
+   * Sites covering tidal water on a river's route also receive it: Middle Hope SSSI and
+     Garden Cliff SSSI on the Severn, Lower Wye Gorge on the Wye.
 
-   A site gets the drainage of every coastal water body it covers part of (same 1 ha / one
-   cell rule as estuaries), and the drainage of every OSPAR unit in which at least 1 km² of
-   the site lies beyond the coastal and transitional zone, including all coastal water
-   bodies that feed that unit. 297 sites cover part of a coastal water body; offshore
-   sites such as Liverpool Bay SPA or Southern North Sea SAC receive whole regional seas'
-   catchments.
+   The clip filter of step 4 still applies to non-tidal confluences: the River Mease SAC
+   does not receive the Trent. 579 sites receive water through an estuary or coastal water
+   body; the `estuaries` and `coastal_waters` columns list them.
 9. **1 m boundaries.** Steps 1–8 give every watershed at 50 m. Its boundary is then
    redrawn at 1 m from the Environment Agency's
    [LIDAR Composite DTM 2022](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc),
-   while interiors, the estuary and marine rules and the links between distant areas stay
+   while interiors, the routes through estuaries and the sea and the links between distant areas stay
    at 50 m ([`refine.py`](src/protected_area_watersheds/refine.py)):
    * **Windows.** England is split into the 5 km tiles of the DTM. A tile is processed only
      if some 50 m watershed is partly inside and partly outside it: 4,953 tiles, nearly all
@@ -218,10 +204,9 @@ area-weighted IoU of 0.98 once culverts are opened
 
 ### Performance
 
-A full run takes about 16 minutes on 4 cores with 16 GB RAM, plus download time. The DEM
-mosaic takes 5 s, conditioning and routing 196 million cells about 60 s, labelling every
-cell's receiving water about 1 minute, testing site coverage of estuaries and coastal
-waters about 5 minutes, and delineating all 4,549 sites about 8 minutes. The kernels are compiled with numba. The flow grid is
+A full run takes about 10 minutes on 3 workers with 16 GB RAM, plus download time. The DEM
+mosaic takes 5 s, conditioning and routing 196 million cells about 60 s, building the
+seaward routes of step 7 about 50 s, and delineating all 4,549 sites about 8 minutes. The kernels are compiled with numba. The flow grid is
 memory-mapped, so all workers share one copy, and per-worker search buffers only commit
 memory in proportion to the largest watershed.
 
@@ -245,7 +230,7 @@ code) for exploring the outputs:
 * **click anywhere to list every protected site that location drains into**, across all
   four designations;
 * open each site's Natural England record;
-* see which estuaries', coastal waters' and offshore areas' catchments a site includes;
+* see which estuaries and coastal waters carry water to a site;
 * download every layer as GeoParquet or GeoPackage; light and dark themes; works on phones.
 
 `.github/workflows/pages.yml` builds and deploys it to GitHub Pages on every push to
@@ -271,11 +256,11 @@ protected-area-watersheds --workdir work --outdir outputs --workers 4
 
 Downloads (about 400 MB) and intermediate grids go to `--workdir`. They are cached between
 runs and must not be committed (they are git-ignored). Options include `--designations`,
-`--bounds`, `--no-burn`, `--burn-depth`, `--nearshore-m`, `--no-estuaries`,
-`--estuary-min-ha`, `--no-marine` and `--simplify`; see `protected-area-watersheds --help`.
+`--bounds`, `--no-burn`, `--burn-depth`, `--no-plume` (plain D8 watersheds, with no
+routing through estuaries or the sea), `--plume-m`, `--reach-m` and `--simplify`; see `protected-area-watersheds --help`.
 
 The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
-`odims.ospar.org`, `api.os.uk` and the OS download host it redirects to.
+`api.os.uk` and the OS download host it redirects to.
 
 The 1 m refinement (step 9) runs after that, from the same `--workdir`:
 
@@ -284,6 +269,17 @@ python -m protected_area_watersheds.refine run --workdir work --outdir outputs -
 python -m protected_area_watersheds.refine stitch --workdir work --outdir outputs --workers 4
 python -m protected_area_watersheds.refine rebase --workdir work --outdir outputs
 python -m protected_area_watersheds.refine stitch --workdir work --outdir outputs --workers 4
+python -m protected_area_watersheds.refine assemble --workdir work --outdir outputs --workers 4
+```
+
+When the 50 m watersheds change later (for example after a change to steps 7–8), `reseat`
+swaps the new 50 m layers in and plans a pass that redraws only the windows where a
+changed watershed's boundary moved, keeping every other 1 m piece; `pass` runs it:
+
+```bash
+protected-area-watersheds --workdir work --outdir new50 --workers 3
+python -m protected_area_watersheds.refine reseat --workdir work --new new50
+python -m protected_area_watersheds.refine pass --workdir work --outdir outputs --workers 4
 python -m protected_area_watersheds.refine assemble --workdir work --outdir outputs --workers 4
 ```
 
@@ -306,30 +302,22 @@ Tests: `pip install -e .[test] && pytest`.
   1 m. They ignore groundwater (important on chalk and limestone, e.g. chalk-stream SACs
   and the Morecambe Bay limestone), sewers, field drains, pumping and water transfers.
 * In the Fens and other artificially drained land, the DEM cannot represent pumped drainage.
-* **Estuaries and coasts:** where water only reaches a site across tidal water or the
-  sea outside it (`via_sea = True`), it is a modelling choice whether that land belongs
-  to the watershed. Such land comes from three rules: flow paths crossing the near-shore
-  sea (step 6; for example, Sefton Coast receives the Mersey and Middle Hope the Bristol
-  Avon this way), and the estuary and marine rules (steps 7–8). The `estuaries`,
-  `coastal_waters` and `marine_areas` columns say which rules apply. For a stricter rule,
-  use only `via_sea = False` sites, or rerun with `--no-estuaries`, `--no-marine` or a
-  different `--nearshore-m`.
-* **Estuary catchments** (step 7) are added whatever the site's features, so a small
-  intertidal or cliff-foot SSSI on the Severn or the Thames receives the whole river basin.
-  Use the `estuaries` column to identify these sites, or rerun with `--no-estuaries` for
-  the purely D8 watersheds. A site that only borders an estuary, without covering any of
-  it, does not receive its catchment. For example, the Cycle 4 boundaries trace the Exe
-  along the edge of Dawlish Warren and Poole Harbour along the edge of Arne. Open coasts
-  and bays that are not transitional water bodies
-  (for example the Solent itself, or Morecambe Bay outside its estuaries) are not treated
-  as estuaries; they are handled as coastal waters (step 8).
-* **Marine drainage** (step 8) is deliberately inclusive: it is where land-based inputs
-  *can* reach a marine site, not a measure of how much does. Sites in large offshore units
-  get very large watersheds: about 42,000 km² for The Wash (Humber/Wash plume unit),
-  49,000 km² for Greater Wash SPA, 36,000–38,000 km² for Irish Sea sites such as Liverpool
-  Bay SPA and Solway Firth SPA (including Welsh and Scottish land draining to the same
-  unit, as far as the DEM extent reaches), and 64,000 km² for Southern North Sea SAC. Use the `coastal_waters` and `marine_areas`
-  columns to identify these sites, or rerun with `--no-marine`.
+* **Estuaries and coasts:** routes through tidal water and the sea (step 7) follow the
+  shortest way out to sea. They ignore tides, which carry water up estuaries and back,
+  and coastal currents and plumes, which carry river water along the coast for tens of
+  kilometres. This is deliberate: the watersheds show land whose water heads towards a
+  site, not every source that mixing could bring there. For a site downcoast of a large
+  river mouth (for example the Lincolnshire coast south of the Humber), inputs carried
+  along the shore are not counted. Where water reaches a site only through tidal water or
+  the sea (`via_sea = True`), the `estuaries` and `coastal_waters` columns name the water
+  bodies it passes through; use only `via_sea = False` sites, or rerun with `--no-plume`,
+  for land draining straight into each site.
+* **Large basins for small tidal sites:** a small intertidal or cliff-foot SSSI covering
+  water on a large river's route to the sea (for example Middle Hope or Garden Cliff on
+  the Severn) receives that whole basin, because the river passes it.
+* **Offshore sites** keep their own sea area, so sites such as Dogger Bank SAC and
+  Southern North Sea SAC have very large watersheds even where little or no land drains
+  to them.
 * **1 m boundaries** (step 9) follow every road, railway, hedge bank and ditch that the
   DTM shows. Where water actually passes under them through a culvert or bridge missing
   from OpenStreetMap and River Obstacles, the 1 m divide is wrong; both sources miss many
@@ -371,13 +359,12 @@ Tests: `pip install -e .[test] && pytest`.
   > Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights
   > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
   > Database Right.
-  > OSPAR assessment units © OSPAR Commission (copyright waived).
-  > Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+    > Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
   > River Obstacles © Environment Agency copyright and/or database right 2021.
   > © OpenStreetMap contributors. © Overture Maps Foundation.
   > Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
 
   See [`outputs/LICENCE.md`](outputs/LICENCE.md) for the full source list. The watersheds are
   a modelled product: they are not an official boundary, and no endorsement by Natural
-  England, Ordnance Survey, the Environment Agency, Natural Resources Wales, OSPAR, the Rivers
+  England, Ordnance Survey, the Environment Agency, Natural Resources Wales, the Rivers
   Trust, OpenStreetMap or the Overture Maps Foundation is implied.
