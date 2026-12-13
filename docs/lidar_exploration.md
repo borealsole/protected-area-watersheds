@@ -495,8 +495,16 @@ prototypes did not anticipate:
 * **Reseat.** The estuary and marine rule was later replaced (README, steps 7–8), which
   changed 547 50 m watersheds. A *reseat* step swapped them in and redrew only the 2,629
   windows where a changed boundary moved, in one pass of 4.4 hours. Without further
-  stitching, 250 watersheds (115 of them over 1,000 km²) now keep a 50 m boundary and 281
-  keep short seams, median 111 m.
+  stitching, 250 watersheds (115 of them over 1,000 km²) then kept a 50 m boundary.
+* **Exact joins.** Mapping the worst seams showed two faults besides small mismatches:
+  phantom areas kept alive by neighbouring windows' margins (Aldwincle Marsh SSSI had
+  65 km² though its 50 m base and its own tile gave 0.06 km²), and catchments growing or
+  shrinking only one tile per pass. Labelling each window from full 1 m paths and joining
+  the windows through the cells where paths leave them removes both: on Aldwincle Marsh,
+  Wareham Common and Baston Fen it left no seams. Over England, three passes cut the
+  watersheds with seams from 566 to 107; 193 keep a 50 m boundary, most of them estuary
+  and coastal sites, where 1 m terrain routing across tidal flats disagrees with the
+  freshwater-route rule, and 136 keep short seams, median 89 m.
 * **Leighton Moss** comes out at 12.7 km², against 9.8 km² on the EA flow grid: the
   reedbed is pumped and sluiced, which neither the DTM nor the open culvert data describe.
   Hawes Water SSSI (10.3 km² against the EA grid's 10.4 km²) and the other test sites
