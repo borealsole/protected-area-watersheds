@@ -1591,8 +1591,8 @@ def _join_group(f: str):
     z = np.load(f)
     ids = [int(i) for i in z["sites"]]
     tx, ty = map(int, Path(f).stem.split("_")[:2])
-    latest = _J["latest"]
-    mine = [b for b, i in enumerate(ids) if latest[((tx, ty), i)] == Path(f)]
+    latest, only = _J["latest"], _J.get("only")
+    mine = [b for b, i in enumerate(ids) if latest[((tx, ty), i)] == Path(f) and (only is None or i in only)]
     if not mine:
         return (tx, ty), []
     out, ex = z["out"], z["exit"]
@@ -1608,9 +1608,10 @@ def _join_group(f: str):
     return (tx, ty), [pieces[b] for b in mine]
 
 
-def join_exact(workdir: Path, outdir: Path, workers: int = 4) -> int:
+def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
     """Join every exact labelling and write its pieces (replacing the site's pieces in
-    those windows).  Returns the number of site-windows written."""
+    those windows); with ``only``, rewrite only those sites' pieces (the exits of every
+    labelling are still followed).  Returns the number of site-windows written."""
     workdir, outdir = Path(workdir), Path(outdir)
     rdir = workdir / "refine"
     p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values
@@ -1636,7 +1637,11 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4) -> int:
             shapely.prepare(g)
         return shapely.contains_xy(g, x + 0.5, y + 0.5)
 
-    _J.update(rings=rings, base=base_member, latest=latest)
+    _J.update(rings=rings, base=base_member, latest=latest, only=set(only) if only is not None else None)
+    if only is not None:
+        only = set(only)
+        files = [f for f in files if any(i in only for i in np.load(f)["sites"])]
+        log.info("join: rewriting %d sites from %d labellings", len(only), len(files))
     new: dict = {}
     with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
         for n, (key, pieces) in enumerate(ex.map(_join_group, [str(f) for f in files], chunksize=1), 1):
@@ -1695,7 +1700,7 @@ def main(argv=None) -> None:
     elif a.command == "exact-run":
         run_exact(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     elif a.command == "exact-join":
-        join_exact(a.workdir, a.outdir, a.workers)
+        join_exact(a.workdir, a.outdir, a.workers)  # every site
     else:
         from .publish import write_refined
         write_refined(a.workdir, a.outdir, workers=a.workers)
