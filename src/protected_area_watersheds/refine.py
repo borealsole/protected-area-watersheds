@@ -203,6 +203,13 @@ def read_dtm(zips: list[Path], bbox) -> np.ndarray:
 
 # --- prepare ---------------------------------------------------------------
 
+def _water50(workdir: Path) -> np.ndarray | None:
+    """The 50 m water grid of the freshwater-route rule (estuaries, coastal waters, sea),
+    as a (GRID_N, GRID_N) memory map, or None for runs without it."""
+    water = sorted(workdir.glob("water_*.npy"), key=lambda p: p.stat().st_mtime)
+    return np.load(water[-1], mmap_mode="r").reshape(GRID_N, GRID_N) if water else None
+
+
 def _coarse(workdir: Path):
     d8 = next(workdir.glob("d8_*.npy"))
     tag = d8.stem.split("_", 1)[1]
@@ -363,6 +370,7 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
             _W["exact"] = pickle.load(f)
     _W["sites"] = gpd.read_parquet(rdir / "sites.parquet")
     _W["d8"], _W["sea"] = _coarse(wd)
+    _W["water"] = _water50(wd)
     ex = culverts.england_extracts(rdir)
     _W["ro"] = gpd.read_parquet(ex["ro_culverts"]).geometry
     _W["osm"] = gpd.read_parquet(ex["osm_culverts"]).geometry
@@ -614,6 +622,18 @@ def exact_window(key, zips: list[str]) -> dict:
     n1 = TILE + 2 * MARGIN
     valid = dirs != NODATA
     active = valid.astype(np.uint8)
+    if _W.get("water") is not None:
+        # Tidal and sea water follows the freshwater-route rule of the 50 m model, not
+        # the 1 m terrain of the flats: a path reaching it takes the site's 50 m
+        # membership of that water cell.
+        r0, c0 = GRID_N - (bbox[3] // CELL), bbox[0] // CELL
+        w50 = np.zeros((WIN, WIN), bool)
+        rr0, cc0 = max(r0, 0), max(c0, 0)
+        rr1, cc1 = min(r0 + WIN, GRID_N), min(c0 + WIN, GRID_N)
+        w50[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = np.asarray(_W["water"][rr0:rr1, cc0:cc1]) != 0
+        if w50.any():
+            active[_up(w50).reshape(-1)] = 0
+            stats["water_cells"] = int(w50.sum())
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
     sites = _W["sites"]
     for g0 in range(0, len(job["sites"]), 64):
@@ -633,7 +653,8 @@ def exact_window(key, zips: list[str]) -> dict:
                          out, exits, np.zeros(n1 * n1, np.uint8), np.empty(n1 * n1, np.int32))
         del bits
         sl = (slice(MARGIN, MARGIN + TILE), slice(MARGIN, MARGIN + TILE))
-        out = np.where(valid, out, np.where(nocov.reshape(-1), base, np.uint64(0))).reshape(n1, n1)[sl].copy()
+        out = np.where(active != 0, out, np.where(valid | nocov.reshape(-1), base, np.uint64(0)))
+        out = out.reshape(n1, n1)[sl].copy()
         del base
         ex = exits.reshape(n1, n1)[sl].copy()
         del exits
@@ -1516,6 +1537,99 @@ def _exact_done(rdir: Path) -> dict:
         for i in np.load(f)["sites"]:
             out[((tx, ty), int(i))] = f
     return out
+
+
+def rebase_exact(workdir: Path, outdir: Path, sites) -> dict:
+    """Re-trace the 50 m base of ``sites`` from their joined 1 m answer (see rebase):
+    upstream on the 50 m flow grid from the 50 m cells that the 1 m pieces assign to the
+    site (at least half the cell), never entering cells of those windows that they do
+    not.  Unlike rebase, every window with 1 m pieces counts, not only the site's own.
+    Updates ``rebase.parquet`` and returns ``{site: new geometry}`` for the sites whose
+    base changed."""
+    from .dem import Grid
+    from .hydrology import upstream_cells
+    from .watersheds import cells_to_polygon
+
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    pub = base_layer(workdir, base50_dir(workdir, outdir))
+    site_geoms = gpd.read_parquet(rdir / "sites.parquet").geometry.values
+    want = set(int(i) for i in sites)
+    parts: dict = {}
+    for f in (rdir / "pieces").glob("*.parquet"):
+        key = tuple(map(int, f.stem.split("_")))
+        t = pq.read_table(f, columns=["site", "wkb"]).to_pydict()
+        for i, w in zip(t["site"], t["wkb"]):
+            if i in want:
+                parts.setdefault(i, ([], []))
+                parts[i][0].append(key)
+                parts[i][1].append(w)
+    d8 = np.load(next(workdir.glob("d8_*.npy")), mmap_mode="r").reshape(-1)
+    water = _water50(workdir)
+    block = (np.asarray(water).reshape(-1) != 0).astype(np.uint8) if water is not None else np.zeros(d8.size, np.uint8)
+    visited = np.zeros(GRID_N * GRID_N, np.uint8)
+    queue = np.zeros(GRID_N * GRID_N, np.int32)
+    grid = Grid(0.0, 0.0, GRID_N * CELL, GRID_N * CELL, CELL)
+    _A.update(p50=pub.geometry.values, sites=site_geoms, parts=parts, simplify=0.0, fallback=False)
+    new: dict = {}
+    for i in sorted(parts):
+        _, wkb, _, _ = _assemble_site(i)
+        g = shapely.from_wkb(wkb)
+        seeds, cut = [], []
+        for key in set(parts[i][0]):
+            fr = _fraction50(g, key).reshape(-1)
+            cells = _core_cells(key)
+            seeds.append(cells[fr >= 0.5])
+            cut.append(cells[fr < 0.5])
+        seeds, cut = np.concatenate(seeds), np.concatenate(cut)
+        cut = cut[block[cut] == 0]
+        block[cut] = 1
+        n = upstream_cells(d8, GRID_N, GRID_N, seeds, visited, queue, block) if seeds.size else 0
+        block[cut] = 0
+        geom = shapely.make_valid(shapely.union(cells_to_polygon(queue[:n], grid), site_geoms[i])
+                                  if n else site_geoms[i])
+        a0, a1 = pub.geometry.values[i].area / 1e6, geom.area / 1e6
+        if abs(a1 - a0) > max(REBASE_MIN_KM2, REBASE_MIN_FRAC * a0):
+            new[i] = geom
+            log.info("rebase: %s %.1f -> %.1f km2", pub.site_name.values[i], a0, a1)
+    _A.clear()
+    if new:
+        rb = rdir / "rebase.parquet"
+        old = pq.read_table(rb).to_pydict() if rb.exists() else {"site": [], "wkb": []}
+        merged = dict(zip(old["site"], old["wkb"]))
+        merged.update({i: shapely.to_wkb(g) for i, g in new.items()})
+        pq.write_table(pa.table({"site": pa.array(list(merged), pa.int64()),
+                                 "wkb": pa.array(list(merged.values()), pa.binary())}), rb.with_suffix(".part"))
+        os.replace(rb.with_suffix(".part"), rb)
+    log.info("rebase: %d of %d sites re-traced", len(new), len(parts))
+    return new
+
+
+def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
+    """Write an exact plan for given ``{window: {site, ...}}`` (masks from the current
+    base); returns its tag."""
+    rdir = Path(workdir) / "refine"
+    (rdir / "exact").mkdir(exist_ok=True)
+    with open(rdir / "windows.pkl", "rb") as f:
+        index = set(pickle.load(f)["index"])
+    p50 = base_layer(Path(workdir), base50_dir(Path(workdir), Path(outdir))).geometry.values
+    tag = _exact_tag(rdir)
+    windows: dict = {}
+    for key, ids in entries.items():
+        if key not in index:
+            continue
+        e = windows.setdefault(key, {"sites": [], "masks": []})
+        for i in sorted(ids):
+            e["sites"].append(int(i))
+            e["masks"].append(_window_mask(key, p50[i]))
+    log.info("exact pass %d: %d sites, %d windows, %d site-windows", tag,
+             len({i for v in entries.values() for i in v}), len(windows),
+             sum(len(v["sites"]) for v in windows.values()))
+    with open(rdir / "exact" / f"plan{tag}.part", "wb") as f:
+        pickle.dump({"tag": tag, "windows": windows}, f)
+    os.replace(rdir / "exact" / f"plan{tag}.part", rdir / "exact" / f"plan{tag}.pkl")
+    return tag
+
 
 
 def run_exact(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
