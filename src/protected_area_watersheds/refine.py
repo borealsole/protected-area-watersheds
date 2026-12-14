@@ -259,7 +259,13 @@ def _read_into(out: np.ndarray, path: str, bbox) -> None:
     from rasterio.enums import Resampling
 
     x0, y0, x1, y1 = bbox
-    with rasterio.open(path) as src:
+    try:
+        src = rasterio.open(path)
+    except rasterio.errors.RasterioError as e:
+        # a damaged file at source: leave its cells to later sources (or 50 m)
+        log.warning("skipping unreadable %s: %s", path, e)
+        return
+    with src:
         b = src.bounds
         ix0, iy0 = max(x0, int(np.ceil(b.left))), max(y0, int(np.ceil(b.bottom)))
         ix1, iy1 = min(x1, int(np.floor(b.right))), min(y1, int(np.floor(b.top)))
@@ -269,8 +275,13 @@ def _read_into(out: np.ndarray, path: str, bbox) -> None:
         if not np.isnan(view).any():
             return
         w = rasterio.windows.from_bounds(ix0, iy0, ix1, iy1, src.transform)
-        a = src.read(1, window=w, masked=True, out_shape=view.shape,
-                     resampling=Resampling.average).astype(np.float32).filled(np.nan)
+        try:
+            a = src.read(1, window=w, masked=True, out_shape=view.shape,
+                         resampling=Resampling.average).astype(np.float32).filled(np.nan)
+        except rasterio.errors.RasterioError as e:
+            # a damaged file at source: leave its cells to later sources (or 50 m)
+            log.warning("skipping unreadable %s: %s", path, e)
+            return
         m = np.isnan(view)
         view[m] = a[m]
 
