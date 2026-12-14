@@ -13,7 +13,7 @@
     <aside class="panel" aria-label="Controls and details">
       <header class="panel-head">
         <h1>Protected area watersheds</h1>
-        <p class="sub">Land draining into every protected site in England, modelled from OS Terrain&nbsp;50 and 1&nbsp;m EA LIDAR.</p>
+        <p class="sub">Land draining into every protected site in England, modelled from OS Terrain&nbsp;50 and 1&nbsp;m LIDAR.</p>
       </header>
 
       <section class="block">
@@ -61,8 +61,9 @@
           <p>Each watershed is the land that drains by overland flow (D8 on the 50&nbsp;m OS Terrain&nbsp;50
           DTM, with OS Open Rivers burned in) into <em>any part</em> of the site polygon, joined with the
           site itself. Its boundaries are then redrawn at 1&nbsp;m from the Environment Agency's LIDAR
-          Composite DTM, with culverts and bridges from OpenStreetMap and EA River Obstacles opened, wherever
-          the DTM covers them (England). It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
+          Composite DTM (gaps filled from the EA National LIDAR Programme and survey DTMs), the Welsh
+          Government LiDAR DTM in Wales and the Scottish Public Sector LiDAR DTM in Scotland, with culverts
+          and bridges from OpenStreetMap and EA River Obstacles opened, wherever 1&nbsp;m data exist. It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
           In estuaries and the sea, river water is followed along the shortest route out to sea: down
           the estuary, out through its mouth and 5&nbsp;km beyond the coastal zone. A tidal, coastal or
           marine site receives a river when that route passes through or within 1&nbsp;km of water the
@@ -77,6 +78,9 @@
             Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights Reserved.
             Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and Database Right.
             Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+            Contains Environment Agency information © Environment Agency and/or database right (National LIDAR Programme and LIDAR survey DTMs).
+            Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.
+            Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.
             River Obstacles © Environment Agency copyright and/or database right 2021.
             © OpenStreetMap contributors. © Overture Maps Foundation.
             Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).

@@ -126,9 +126,10 @@ class Downloads:
         self._s = requests.Session()
         self._s.headers["User-Agent"] = "protected-area-watersheds (research; sequential downloads)"
 
-    def _request(self, method, url, **kw):
+    def _request(self, method, url, pause=None, **kw):
+        pause = self.pause if pause is None else pause
         for attempt in range(8):
-            wait_s = self._last + self.pause - time.monotonic()
+            wait_s = self._last + pause - time.monotonic()
             if wait_s > 0:
                 time.sleep(wait_s)
             self._last = time.monotonic()
@@ -169,10 +170,25 @@ class Downloads:
         return out
 
     def path(self, key) -> Path:
-        return self.dir / f"{key[0]}_{key[1]}.zip"
+        z = self.dir / f"{key[0]}_{key[1]}.zip"
+        d = self.dir / f"{key[0]}_{key[1]}"
+        return d if d.exists() else z
 
-    def fetch(self, key, uri) -> Path:
-        dest = self.path(key)
+    def remove(self, key) -> None:
+        p = self.path(key)
+        if p.is_dir():
+            shutil.rmtree(p, ignore_errors=True)
+        else:
+            p.unlink(missing_ok=True)
+
+    def fetch(self, key, uri, land=None) -> Path:
+        """Fetch a tile: ``uri`` is the composite zip's URI, or a list of
+        ``(name, url, bounds)`` sources in priority order (see :mod:`dtm_sources`), of
+        which those still needed to cover the tile's land (``land``: the 50 m land mask of
+        the tile, row 0 north) are downloaded into a directory."""
+        if not isinstance(uri, str):
+            return self._fetch_sources(key, uri, land)
+        dest = self.dir / f"{key[0]}_{key[1]}.zip"
         if not dest.exists():
             r = self._request("GET", uri)
             tmp = dest.with_suffix(".part")
@@ -180,24 +196,104 @@ class Downloads:
             tmp.rename(dest)
         return dest
 
+    def _fetch_sources(self, key, items, land) -> Path:
+        d = self.dir / f"{key[0]}_{key[1]}"
+        if (d / "manifest.json").exists():
+            return d
+        part = self.dir / f"{key[0]}_{key[1]}.parts"
+        part.mkdir(exist_ok=True)
+        tx, ty = key
+        n = TILE // CELL
+        cov = np.zeros((n, n), bool)
+        need = np.ones((n, n), bool) if land is None else np.asarray(land, bool)
+        used = []
+        for name, url, b in items:
+            # skip a source whose footprint in the tile is already covered
+            c0 = max((b[0] - tx * TILE) // CELL, 0)
+            c1 = min((b[2] - tx * TILE + CELL - 1) // CELL, n)
+            r0 = max((ty * TILE + TILE - b[3]) // CELL, 0)
+            r1 = min((ty * TILE + TILE - b[1] + CELL - 1) // CELL, n)
+            if c0 >= c1 or r0 >= r1 or not (need[r0:r1, c0:c1] & ~cov[r0:r1, c0:c1]).any():
+                continue
+            f = part / name
+            if not f.exists():
+                ea = "environment.data.gov.uk" in url
+                try:
+                    r = self._request("GET", url, pause=None if ea else min(self.pause, 0.3))
+                except TileNotReady:
+                    if ea:
+                        raise
+                    log.warning("%s not found; skipped", url)
+                    continue
+                tmp = f.with_suffix(".part")
+                tmp.write_bytes(r.content)
+                tmp.rename(f)
+            cov |= _coverage50(f, key)
+            used.append(name)
+            if not (need & ~cov).any():
+                break
+        (part / "manifest.json").write_text(json.dumps(used))
+        for x in part.iterdir():
+            if x.name != "manifest.json" and x.name not in used:
+                x.unlink()
+        part.rename(d)
+        return d
+
+
+def _rasters(p: Path) -> list[str]:
+    """GDAL paths of the rasters in a tile zip, a single GeoTIFF, or a tile directory
+    (in its manifest's priority order)."""
+    p = Path(p)
+    if p.is_dir():
+        names = json.loads((p / "manifest.json").read_text())
+        return [r for n in names for r in _rasters(p / n)]
+    if p.suffix.lower() == ".zip":
+        with zipfile.ZipFile(p) as zf:
+            return [f"/vsizip/{p}/{n}" for n in zf.namelist() if n.lower().endswith((".tif", ".tiff"))]
+    return [str(p)]
+
+
+def _read_into(out: np.ndarray, path: str, bbox) -> None:
+    """Fill the NaN cells of ``out`` (1 m over ``bbox``) from one raster, resampled to
+    1 m (averaged where finer)."""
+    from rasterio.enums import Resampling
+
+    x0, y0, x1, y1 = bbox
+    with rasterio.open(path) as src:
+        b = src.bounds
+        ix0, iy0 = max(x0, int(np.ceil(b.left))), max(y0, int(np.ceil(b.bottom)))
+        ix1, iy1 = min(x1, int(np.floor(b.right))), min(y1, int(np.floor(b.top)))
+        if ix0 >= ix1 or iy0 >= iy1:
+            return
+        view = out[y1 - iy1:y1 - iy0, ix0 - x0:ix1 - x0]
+        if not np.isnan(view).any():
+            return
+        w = rasterio.windows.from_bounds(ix0, iy0, ix1, iy1, src.transform)
+        a = src.read(1, window=w, masked=True, out_shape=view.shape,
+                     resampling=Resampling.average).astype(np.float32).filled(np.nan)
+        m = np.isnan(view)
+        view[m] = a[m]
+
+
+def _coverage50(path: Path, key) -> np.ndarray:
+    """Which 50 m cells of tile ``key`` the rasters at ``path`` cover (99% of 1 m cells)."""
+    tx, ty = key
+    bbox = (tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
+    z = np.full((TILE, TILE), np.nan, np.float32)
+    for r in _rasters(path):
+        _read_into(z, r, bbox)
+    n = TILE // CELL
+    return (~np.isnan(z)).reshape(n, CELL, n, CELL).mean(axis=(1, 3)) >= 0.99
+
 
 def read_dtm(zips: list[Path], bbox) -> np.ndarray:
-    """float32 elevations of ``bbox`` (BNG m, 1 m cells) from tile zips; NaN where none."""
+    """float32 elevations of ``bbox`` (BNG m, 1 m cells) from tile zips or source
+    directories, earlier sources first; NaN where none."""
     x0, y0, x1, y1 = bbox
     out = np.full((y1 - y0, x1 - x0), np.nan, np.float32)
     for z in zips:
-        with zipfile.ZipFile(z) as zf:
-            names = [n for n in zf.namelist() if n.lower().endswith((".tif", ".tiff"))]
-        for name in names:
-            with rasterio.open(f"/vsizip/{z}/{name}") as src:
-                b = src.bounds
-                ix0, iy0 = max(x0, int(round(b.left))), max(y0, int(round(b.bottom)))
-                ix1, iy1 = min(x1, int(round(b.right))), min(y1, int(round(b.top)))
-                if ix0 >= ix1 or iy0 >= iy1:
-                    continue
-                w = rasterio.windows.from_bounds(ix0, iy0, ix1, iy1, src.transform)
-                a = src.read(1, window=w, masked=True).astype(np.float32).filled(np.nan)
-                out[y1 - iy1:y1 - iy0, ix0 - x0:ix1 - x0] = a
+        for r in _rasters(z):
+            _read_into(out, r, bbox)
     return out
 
 
@@ -214,6 +310,19 @@ def _coarse(workdir: Path):
     d8 = next(workdir.glob("d8_*.npy"))
     tag = d8.stem.split("_", 1)[1]
     return (np.load(d8, mmap_mode="r"), np.load(workdir / f"sea_{tag}.npy", mmap_mode="r"))
+
+
+_LAND: dict = {}
+
+
+def _tile_land(workdir: Path, key) -> np.ndarray:
+    """The 50 m land mask (not sea, routed) of 5 km tile ``key``, row 0 north."""
+    if "d8" not in _LAND:
+        _LAND["d8"], _LAND["sea"] = _coarse(Path(workdir))
+    tx, ty = key
+    n = TILE // CELL
+    r0, c0 = GRID_N - (ty + 1) * n, tx * n
+    return (np.asarray(_LAND["d8"][r0:r0 + n, c0:c0 + n]) < 8) & (np.asarray(_LAND["sea"][r0:r0 + n, c0:c0 + n]) == 0)
 
 
 def load_published(outdir: Path) -> gpd.GeoDataFrame:
@@ -371,10 +480,13 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
     _W["sites"] = gpd.read_parquet(rdir / "sites.parquet")
     _W["d8"], _W["sea"] = _coarse(wd)
     _W["water"] = _water50(wd)
-    ex = culverts.england_extracts(rdir)
-    _W["ro"] = gpd.read_parquet(ex["ro_culverts"]).geometry
-    _W["osm"] = gpd.read_parquet(ex["osm_culverts"]).geometry
-    _W["bridge"] = gpd.read_parquet(ex["osm_bridge_waterways"]).geometry
+    exs = [e for e in culverts.all_extracts(rdir) if all(p.exists() for p in e.values())]
+
+    def cat(k):
+        return gpd.GeoSeries(pd.concat([gpd.read_parquet(e[k]).geometry for e in exs], ignore_index=True),
+                             crs=27700)
+
+    _W["ro"], _W["osm"], _W["bridge"] = cat("ro_culverts"), cat("osm_culverts"), cat("osm_bridge_waterways")
     _W["rivers_gpkg"] = next(wd.glob("raw/**/oprvrs_gb.gpkg"))
     _W["rdir"] = rdir
 
@@ -708,7 +820,7 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     """
     workdir, outdir = Path(workdir), Path(outdir)
     dl = Downloads(workdir / "refine" / "tiles", pause=pause)
-    culverts.england_extracts(workdir / "refine")
+    culverts.all_extracts(workdir / "refine")
     prep_path = prepare(workdir, base50_dir(workdir, outdir), dl)
     with open(prep_path, "rb") as f:
         prep = pickle.load(f)
@@ -765,13 +877,13 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
                 continue
             while not state["stop"]:
                 with lock:
-                    cached = sum(1 for x in os.scandir(dl.dir) if x.name.endswith(".zip"))
+                    cached = sum(1 for x in os.scandir(dl.dir) if x.name.endswith(".zip") or x.is_dir())
                     head = state["head"]
                 if cached < max_cached or first[t] <= head + 2 * workers or t in attempts:
                     break
                 time.sleep(2)
             try:
-                dl.fetch(t, index[t])
+                dl.fetch(t, index[t], land=None if isinstance(index[t], str) else _tile_land(workdir, t))
                 with lock:
                     ready.add(t)
             except TileNotReady:
@@ -838,7 +950,7 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
                 for t in need[k]:
                     refs[t] -= 1
                     if refs[t] == 0:
-                        dl.path(t).unlink(missing_ok=True)
+                        dl.remove(t)
     state["stop"] = True
     log.info("refinement finished: %d windows in %.1f h", n_done, (time.time() - t0) / 3600)
 
@@ -1633,6 +1745,65 @@ def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
 
 
 
+
+def plan_coverage(workdir: Path, outdir: Path, extra_keys=(), source_dir: Path | None = None) -> int:
+    """Plan an exact pass over windows that the EA LIDAR Composite DTM does not cover
+    (Wales, Scotland) and over ``extra_keys`` (windows with gaps in it).
+
+    Each such window, and each of its neighbours (whose tiles give its margin), gets the
+    sources of :func:`dtm_sources.tile_sources` after the composite, so that a tile is
+    read from the composite first and its gaps filled from the others.  The plan lists,
+    for each window, every site whose 50 m boundary crosses its core.  Updates the window
+    index in ``windows.pkl`` (the original is kept as ``windows_ea.pkl``); returns the
+    exact pass's tag."""
+    from . import dtm_sources
+
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    path = rdir / "windows.pkl"
+    orig = rdir / "windows_ea.pkl"
+    if not orig.exists():
+        shutil.copy2(path, orig)
+    with open(orig, "rb") as f:
+        prep = pickle.load(f)
+    ea = prep["index"]
+    b50 = base50_dir(workdir, outdir)
+    p50 = base_layer(workdir, b50).geometry.values
+    lines = shapely.boundary(p50)
+    x0, y0, x1, y1 = shapely.total_bounds(lines)
+    keys = [(tx, ty) for tx in range(int(x0 // TILE), int(x1 // TILE) + 1)
+            for ty in range(int(y0 // TILE), int(y1 // TILE) + 1)]
+    boxes = shapely.box(*np.array([(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
+                                   for tx, ty in keys]).T)
+    tree = shapely.STRtree(lines)
+    bi, li = tree.query(boxes, predicate="intersects")
+    extra = set(map(tuple, extra_keys))
+    entries: dict = {}
+    for b, i in zip(bi, li):
+        k = keys[b]
+        if k not in ea or k in extra:
+            entries.setdefault(k, set()).add(int(i))
+    near = {(k[0] + dx, k[1] + dy) for k in entries for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
+    src = dtm_sources.tile_sources(near, source_dir or workdir / "dtm_sources", rdir / "tiles", tile_origin)
+    index = dict(ea)
+    for k in near:
+        items = []
+        if k in ea:
+            if not src.get(k):
+                continue
+            items.append(("ea_composite.zip", ea[k], (k[0] * TILE, k[1] * TILE, k[0] * TILE + TILE, k[1] * TILE + TILE)))
+        items += src.get(k, [])
+        if items:
+            index[k] = items
+    entries = {k: v for k, v in entries.items() if k in index}
+    log.info("coverage: %d windows (%d without the composite), %d tiles with extra sources",
+             len(entries), sum(k not in ea for k in entries), sum(not isinstance(v, str) for v in index.values()))
+    prep["index"] = index
+    with open(rdir / "windows.part", "wb") as f:
+        pickle.dump(prep, f)
+    os.replace(rdir / "windows.part", path)
+    return plan_exact_sites(workdir, outdir, entries)
+
 def plan_followup(workdir: Path, outdir: Path) -> int:
     """Plan the follow-up exact pass for watersheds that kept a 50 m boundary.
 
@@ -1863,7 +2034,8 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
     ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
-                                        "exact-plan", "exact-followup", "exact-run", "exact-join"])
+                                        "exact-plan", "exact-followup", "exact-coverage", "exact-run",
+                                        "exact-join"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
     ap.add_argument("--workers", type=int, default=3)
@@ -1889,6 +2061,9 @@ def main(argv=None) -> None:
         run_pass(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     elif a.command == "exact-plan":
         plan_exact(a.workdir, a.outdir, a.workers)
+    elif a.command == "exact-coverage":
+        extra = [tuple(map(int, w.split("_"))) for w in a.windows] if a.windows else ()
+        plan_coverage(a.workdir, a.outdir, extra)
     elif a.command == "exact-followup":
         plan_followup(a.workdir, a.outdir)
     elif a.command == "exact-run":

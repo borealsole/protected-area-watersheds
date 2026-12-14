@@ -41,6 +41,9 @@ ODBL_NOTICE = ("Contains information from OpenStreetMap, which is made available
 
 REFINE_ATTRIBUTIONS = (
     DTM_ATTRIBUTION[:-1] + " (LIDAR Composite DTM).",
+    "Contains Environment Agency information © Environment Agency and/or database right (National LIDAR Programme and LIDAR survey DTMs).",
+    "Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.",
+    "Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.",
     "River Obstacles © Environment Agency copyright and/or database right 2021.",
     "© OpenStreetMap contributors. © Overture Maps Foundation.",
     "Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).",

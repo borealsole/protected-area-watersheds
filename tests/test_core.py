@@ -557,3 +557,35 @@ def test_member_codes_follows_rings_across_windows():
     # the path goes on into window (2,0), outside the join: base membership there
     ex1[int(R._ring_pos(10, 0))] = e_far
     assert R.member_codes(7, codes, rings, outside).tolist() == [True, True]
+
+
+def test_gridref_bounds():
+    from protected_area_watersheds.dtm_sources import gridref_bounds
+
+    assert gridref_bounds("NT20") == (320000, 600000, 330000, 610000)
+    assert gridref_bounds("NT20NE") == (325000, 605000, 330000, 610000)
+    assert gridref_bounds("NT2004") == (320000, 604000, 321000, 605000)
+    assert gridref_bounds("SH2281") == (222000, 381000, 223000, 382000)
+
+
+def test_read_dtm_fills_gaps_in_priority_order(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from protected_area_watersheds.refine import read_dtm
+
+    def write(path, arr, res):
+        with rasterio.open(path, "w", driver="GTiff", height=arr.shape[0], width=arr.shape[1], count=1,
+                           dtype="float32", crs="EPSG:27700", nodata=-9999,
+                           transform=from_origin(1000, 1010, res, res)) as dst:
+            dst.write(arr.astype("float32"), 1)
+
+    first = np.full((10, 10), 5.0)
+    first[:, 5:] = -9999  # gap in the east half
+    write(tmp_path / "a.tif", first, 1.0)
+    second = np.full((20, 20), 7.0)  # 50 cm, everywhere
+    second[:, 10:12] = 9.0  # the two 50 cm columns of 1 m column 5
+    write(tmp_path / "b.tif", second, 0.5)
+    z = read_dtm([tmp_path / "a.tif", tmp_path / "b.tif"], (1000, 1000, 1010, 1010))
+    assert (z[:, :5] == 5.0).all()  # the first source wins where it has data
+    assert np.allclose(z[:, 5], 9.0) and np.allclose(z[:, 6:], 7.0)

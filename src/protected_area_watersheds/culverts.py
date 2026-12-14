@@ -246,6 +246,8 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
 # --- England-wide extracts for the full 1 m run ---------------------------
 
 ENGLAND_BBOX = (82000, 5000, 656000, 658000)
+# the rest of the area that basins draining to English sites reach (southern Scotland)
+NORTH_BBOX = (82000, 658000, 656000, 700000)
 BRIDGE_BUFFER_M = 15.0
 
 
@@ -282,7 +284,18 @@ def _bridge_parts(geom, flags):
 
 
 def england_extracts(cache_dir: Path) -> dict[str, Path]:
-    """Fetch (once) the culvert and bridge data for England.
+    """Fetch (once) the culvert and bridge data for England and Wales (``ENGLAND_BBOX``);
+    see :func:`extracts`."""
+    return extracts(cache_dir)
+
+
+def all_extracts(cache_dir: Path) -> list[dict[str, Path]]:
+    """The extracts for ``ENGLAND_BBOX`` and ``NORTH_BBOX``."""
+    return [extracts(cache_dir), extracts(cache_dir, NORTH_BBOX, "north")]
+
+
+def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") -> dict[str, Path]:
+    """Fetch (once) the culvert and bridge data for ``bbox``.
 
     Writes three GeoParquet files (BNG) and returns their paths:
 
@@ -298,14 +311,14 @@ def england_extracts(cache_dir: Path) -> dict[str, Path]:
 
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    paths = {k: cache_dir / f"{k}_england.parquet"
+    paths = {k: cache_dir / f"{k}_{name}.parquet"
              for k in ("ro_culverts", "osm_culverts", "osm_bridge_waterways")}
     if all(p.exists() for p in paths.values()):
         return paths
     to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
 
     if not paths["ro_culverts"].exists():
-        g = river_obstacle_culverts(ENGLAND_BBOX, cache_dir)
+        g = river_obstacle_culverts(bbox, cache_dir)
         keep = [c for c in ("objectid", "ea_obstructid", "watercourse", "verification_status") if c in g]
         g[keep + ["geometry"]].to_parquet(paths["ro_culverts"])
         log.info("River Obstacles: %d culverts", len(g))
@@ -313,7 +326,7 @@ def england_extracts(cache_dir: Path) -> dict[str, Path]:
     if not (paths["osm_culverts"].exists() and paths["osm_bridge_waterways"].exists()):
         culv, ways = [], []
         t = time.time()
-        for b in _scan("theme=base/type=water", ENGLAND_BBOX, ["subtype", "class", "source_tags"],
+        for b in _scan("theme=base/type=water", bbox, ["subtype", "class", "source_tags"],
                        pc.field("subtype").isin(["stream", "river", "canal", "water"])):
             geoms = shapely.from_wkb(b.column("geometry").to_numpy(zero_copy_only=False))
             lines = np.isin(shapely.get_type_id(geoms), [1, 5])  # (Multi)LineString
@@ -334,11 +347,11 @@ def england_extracts(cache_dir: Path) -> dict[str, Path]:
         cg = gpd.GeoDataFrame({"waterway": [c[0] for c in culv], "tunnel": [c[1] for c in culv]},
                               geometry=shapely.transform(np.array([c[2] for c in culv]), lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1]))),
                               crs=27700)
-        cg[cg.intersects(shapely.box(*ENGLAND_BBOX))].to_parquet(paths["osm_culverts"])
+        cg[cg.intersects(shapely.box(*bbox))].to_parquet(paths["osm_culverts"])
         del culv
         bridges = []
         t = time.time()
-        for b in _scan("theme=transportation/type=segment", ENGLAND_BBOX,
+        for b in _scan("theme=transportation/type=segment", bbox,
                        ["subtype", "road_flags", "rail_flags"], pc.field("subtype").isin(["road", "rail"])):
             geoms = shapely.from_wkb(b.column("geometry").to_numpy(zero_copy_only=False))
             sub = b.column("subtype").to_pylist()

@@ -21,6 +21,9 @@ If you use or redistribute these files, include this attribution:
 > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
 > Database Right.
 > Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+> Contains Environment Agency information © Environment Agency and/or database right (National LIDAR Programme and LIDAR survey DTMs).
+> Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.
+> Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.
 > River Obstacles © Environment Agency copyright and/or database right 2021.
 > © OpenStreetMap contributors. © Overture Maps Foundation.
 > Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
@@ -39,11 +42,14 @@ If you use or redistribute these files, include this attribution:
 | [WFD Transitional Waterbodies Cycle 3](https://datamap.gov.wales/layers/geonode:nrw_wfd_transitional_c3_baseline_classification) | Natural Resources Wales (DataMapWales) | OGL v3.0 | estuaries in Wales and across the border (Dee, Wye, Usk, Severn) |
 | [WFD Coastal Waterbodies Cycle 3](https://datamap.gov.wales/layers/geonode:nrw_wfd_coastal_c3_baseline_classification) | Natural Resources Wales (DataMapWales) | OGL v3.0 | coastal water bodies in Wales (Dee, Severn) |
 | [LIDAR Composite Digital Terrain Model (DTM) – 1m, 2022](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc) | Environment Agency (Defra Survey Data Download) | OGL v3.0 | 1 m watershed boundaries |
+| [National LIDAR Programme DTM and LIDAR survey DTM tiles – 1m, 2016 onwards](https://environment.data.gov.uk/survey) | Environment Agency (Defra Survey Data Download) | OGL v3.0 | 1 m boundaries where the composite has gaps |
+| [Welsh Government LiDAR DTM 2020–2023 – 1m](https://datamap.gov.wales/layers/geonode:welsh_government_lidar_tile_catalogue_2020_2023) | Welsh Government (DataMapWales) | OGL v3.0 | 1 m boundaries in Wales |
+| [Scottish Public Sector LiDAR DTM (national programme and phases 1–6) – 1m and 50cm](https://remotesensingdata.gov.scot/) | Scottish Government and partners (Scottish Remote Sensing Portal; [open data on AWS](https://registry.opendata.aws/scottish-lidar/)) | OGL v3.0 | 1 m boundaries in Scotland |
 | [River Obstacles](https://river-obstacles-theriverstrust.hub.arcgis.com/) (culverts) | Environment Agency and the Rivers Trust | OGL v3.0 | culverts opened in the 1 m DTM |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) culverted waterways, road and rail bridges, and waterways under bridges, read from the [Overture Maps](https://overturemaps.org/) release 2026-11-18.0 | OpenStreetMap contributors; Overture Maps Foundation | ODbL v1.0 | culverts and bridges opened in the 1 m DTM (Produced Work) |
 
 The watersheds are a modelled product. They do not represent an official
 designation or boundary of Natural England, Ordnance Survey, the Environment
-Agency, Natural Resources Wales, the Rivers Trust, OpenStreetMap, the Overture
-Maps Foundation or any other body,
+Agency, Natural Resources Wales, the Welsh Government, the Scottish Government, the
+Rivers Trust, OpenStreetMap, the Overture Maps Foundation or any other body,
 and no endorsement by them is implied. They are provided as is, with no warranty.
