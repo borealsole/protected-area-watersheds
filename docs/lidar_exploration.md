@@ -502,9 +502,13 @@ prototypes did not anticipate:
   shrinking only one tile per pass. Labelling each window from full 1 m paths and joining
   the windows through the cells where paths leave them removes both: on Aldwincle Marsh,
   Wareham Common and Baston Fen it left no seams. Over England, three passes cut the
-  watersheds with seams from 566 to 107; 193 keep a 50 m boundary, most of them estuary
-  and coastal sites, where 1 m terrain routing across tidal flats disagrees with the
-  freshwater-route rule, and 136 keep short seams, median 89 m.
+  watersheds with seams from 566 to 107, leaving 193 at 50 m, most of them estuary and
+  coastal sites, where 1 m terrain routing across tidal flats disagreed with the
+  freshwater-route rule. A follow-up pass gave tidal and sea cells the freshwater-route
+  answer inside relabelled windows and re-traced the 50 m base of inland catchments that
+  shrank or grew at 1 m (for example Upper Wye Gorge SSSI 110 → 10 km², Witton Lime Beds
+  SSSI 59 → 123 km²). That left 89 at 50 m, 67 of them over 1,000 km² and mostly large
+  estuary basins, and 196 with short seams, median 50 m.
 * **Leighton Moss** comes out at 12.7 km², against 9.8 km² on the EA flow grid: the
   reedbed is pumped and sluiced, which neither the DTM nor the open culvert data describe.
   Hawes Water SSSI (10.3 km² against the EA grid's 10.4 km²) and the other test sites

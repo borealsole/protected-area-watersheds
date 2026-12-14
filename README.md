@@ -4,7 +4,7 @@ Watersheds (upslope contributing areas) for **every Special Protection Area (SPA
 Area of Conservation (SAC), Ramsar site and Site of Special Scientific Interest (SSSI) in
 England**, derived from the Ordnance Survey **Terrain 50** digital terrain model, with every
 watershed boundary in England redrawn at **1 m** from the Environment Agency's **LIDAR
-Composite DTM** (method, step 9), except 202 watersheds (mostly estuary and coastal sites'
+Composite DTM** (method, step 9), except 98 watersheds (mostly estuary and coastal sites'
 basins) that keep a 50 m boundary.
 
 Each watershed is the land that drains, by overland flow, into **any part of the protected
@@ -47,7 +47,7 @@ and offers them zipped (about a quarter of the size); to make them locally, run
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
 | `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
-| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 193 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 9 that lie outside the LIDAR coverage or are the site itself |
+| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 89 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 9 that lie outside the LIDAR coverage or are the site itself |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
 For SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
@@ -190,16 +190,25 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      passes (3,933, 240 and 135 windows, about 16.5 hours) brought the watersheds with
      seams from 566 to 166 and 107, each pass adding the tiles that the joined answer
      reached.
-   * **Seam fallback.** 193 watersheds still have seams totalling more than 2 km, or more
+   * **Follow-up exact joins.** Two causes kept large watersheds at 50 m after that. In
+     tidal water the 1 m model routed water across the flats by terrain while steps 7–8
+     follow the freshwater route out to sea, so relabelled windows now give estuary,
+     coastal and sea cells their 50 m membership (the freshwater-route answer) and label
+     only land at 1 m. And where a catchment shrank or grew at 1 m beyond the relabelled
+     tiles, its 50 m base is re-traced from the joined 1 m answer
+     ([`rebase_exact`](src/protected_area_watersheds/refine.py)): upstream on the 50 m
+     grid from every cell at least half inside it, across all tiles. One pass for the
+     161 estuary and coastal and 37 inland fallbacks with land (27 bases re-traced; 836
+     windows, about 2 hours, then a 4.5-hour join) and a catch-up pass (44 windows) cut
+     the fallbacks from 193 to 89.
+   * **Seam fallback.** 89 watersheds still have seams totalling more than 2 km, or more
      than 250 m and 1% of their perimeter. They keep their (re-traced) 50 m geometry,
-     unioned with the site, and have `lidar_1m = False`. Most (152 of the 192 over
-     10 km²) are estuary and coastal sites: the 1 m model routes water across tidal flats
-     by terrain, while steps 7–8 follow the freshwater route out to sea, so windows that
-     cover tidal water disagree with those beyond. Most of the rest are sites whose 1 m
-     catchment is much smaller or larger than the 50 m one beyond the relabelled tiles
-     (for example Tyne & Allen River Gravels). In the other watersheds, seams remain in
-     136, mostly short: 245 pieces, median 89 m, 99% under 1.5 km, 43 km in all, and
-     under 0.5% of the perimeter in 90% of these watersheds.
+     unioned with the site, and have `lidar_1m = False`. 82 of them are over 10 km² (67
+     over 1,000 km²), and 73 of those 82 are estuary and coastal sites whose basins meet
+     tidal water along many tile edges, such as the Severn Estuary, Liverpool Bay and the
+     Greater Wash. In the other watersheds, seams remain in 196, mostly short: 371
+     pieces, median 50 m, 99% under 1.2 km, 48 km in all, and under 0.4% of the
+     perimeter in 90% of these watersheds.
 
 ### Validation
 
@@ -220,7 +229,7 @@ Every output geometry is valid, every site code appears exactly once, and every 
 polygon lies entirely within its watershed.
 
 Against the 50 m watersheds (steps 1–8), the 1 m area of a refined watershed is within 1%
-for 21% of sites and within 10% for 58%. 527 shrank by more than half and 158 more
+for 23% of sites and within 10% for 58%. 534 shrank by more than half and 158 more
 than doubled, mostly through the river rule (step 9, *Rebase*). In the Leighton Moss test
 window, the 1 m watersheds match the Environment Agency's own 1 m flow grid to an
 area-weighted IoU of 0.98 once culverts are opened
@@ -318,6 +327,16 @@ python -m protected_area_watersheds.refine exact-run --workdir work --outdir out
 python -m protected_area_watersheds.refine exact-join --workdir work --outdir outputs --workers 2
 ```
 
+followed by `assemble`. The follow-up pass then plans from the assembled layers' `lidar_1m`
+column, runs, joins only its own sites, and a catch-up round (`exact-plan`, `exact-run`,
+`exact-join --latest`) and `assemble` finish it:
+
+```bash
+python -m protected_area_watersheds.refine exact-followup --workdir work --outdir outputs
+python -m protected_area_watersheds.refine exact-run --workdir work --outdir outputs --workers 3
+python -m protected_area_watersheds.refine exact-join --workdir work --outdir outputs --workers 2 --latest
+```
+
 `run` keeps a copy of the 50 m layers in `work/refine/base50`, downloads the DTM tiles one
 at a time (`--pause` seconds apart; at most `--max-cached` kept on disk, each deleted once
 its windows are done) and writes each window's result to `work/refine/pieces`. It is
@@ -372,10 +391,10 @@ Tests: `pip install -e .[test] && pytest`.
   2.1 km²), while a small site that a river crosses receives the whole basin. A channel
   20 m outside a site and one 5 m inside are therefore treated very differently. Compare
   `watershed_area_km2` with `watershed_area_50m_km2` to find these sites.
-* **Seams.** 136 refined watersheds keep short straight seams along 5 km tile edges where
-  neighbouring tiles disagree (median 89 m; see step 9). 193 with longer seams keep a
-  50 m boundary (`lidar_1m = False`), mostly the river basins of estuary and coastal
-  sites, where the 1 m model and the freshwater-route rule disagree in tidal water.
+* **Seams.** 196 refined watersheds keep short straight seams along 5 km tile edges where
+  neighbouring tiles disagree (median 50 m; see step 9). 89 with longer seams keep a
+  50 m boundary (`lidar_1m = False`), mostly the river basins of large estuary and
+  coastal sites.
 
 ## Licence
 

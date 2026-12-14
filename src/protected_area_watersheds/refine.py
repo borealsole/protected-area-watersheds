@@ -1632,6 +1632,82 @@ def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
 
 
 
+
+def plan_followup(workdir: Path, outdir: Path) -> int:
+    """Plan the follow-up exact pass for watersheds that kept a 50 m boundary.
+
+    Reads ``lidar_1m`` from the assembled layers in ``outdir``. Estuary, coastal and
+    ``via_sea`` sites have every window they have 1 m labellings in and that holds 50 m
+    water relabelled (tidal and sea cells take the 50 m answer there, see
+    :func:`exact_window`); the others first have their 50 m base re-traced from the
+    joined 1 m answer (:func:`rebase_exact`), then the windows where the new base is
+    mixed and that were not labelled for them.  Sites with no land are skipped.  The
+    sites to join afterwards are saved in ``exact/followup{tag}.pkl``; returns the tag.
+    """
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    b50 = base50_dir(workdir, outdir)
+    bl = base_layer(workdir, b50).reset_index(drop=True)
+    pub = pd.concat([pd.read_parquet(outdir / f"{layer}_watersheds.parquet",
+                                     columns=["site_code", "lidar_1m", "via_sea"]).assign(layer=layer)
+                     for layer in bl.layer.unique()], ignore_index=True)
+    m = bl[["layer", "site_code"]].merge(pub, on=["layer", "site_code"], how="left", validate="one_to_one")
+    lid = m.lidar_1m.fillna(True).astype(bool).values
+    wet = (m.via_sea.fillna(False).astype(bool).values
+           | (bl.estuaries.fillna("") != "").values | (bl.coastal_waters.fillna("") != "").values)
+    land = bl.watershed_cells.values > 0
+    a = {int(i) for i in np.flatnonzero(~lid & wet & land)}
+    b = [int(i) for i in np.flatnonzero(~lid & ~wet & land)]
+    log.info("follow-up: %d estuary and coastal sites, %d inland sites", len(a), len(b))
+    reb = set(rebase_exact(workdir, b50, b))
+    lat = _exact_done(rdir)
+    water = _water50(workdir)
+    k = TILE // CELL
+
+    def haswater(key):
+        if water is None:
+            return False
+        tx, ty = key
+        r0 = GRID_N - (ty + 1) * k
+        return bool(np.asarray(water[r0:r0 + k, tx * k:(tx + 1) * k]).any())
+
+    bywin: dict = {}
+    for (key, i) in lat:
+        bywin.setdefault(key, set()).add(i)
+    entries = {key: set(ids) for key, ids in bywin.items() if ids & a and haswater(key)}
+    p50 = base_layer(workdir, b50).geometry.values
+    with open(rdir / "windows.pkl", "rb") as f:
+        index = set(pickle.load(f)["index"])
+    for i in reb:
+        x0, y0, x1, y1 = p50[i].buffer(MARGIN).bounds
+        ras = _SiteRaster(p50[i])
+        for tx in range(int(x0 // TILE), int(x1 // TILE) + 1):
+            for ty in range(int(y0 // TILE), int(y1 // TILE) + 1):
+                key = (tx, ty)
+                if key not in index or (key, i) in lat:
+                    continue
+                bits = np.unpackbits(ras.window(key))[:WIN * WIN]
+                if 0 < bits.sum() < bits.size:
+                    entries.setdefault(key, set()).add(i)
+    tag = plan_exact_sites(workdir, outdir, entries)
+    only = sorted({i for v in entries.values() for i in v} | reb)
+    with open(rdir / "exact" / f"followup{tag}.pkl", "wb") as f:
+        pickle.dump(only, f)
+    return tag
+
+
+def _latest_only(workdir: Path):
+    """Sites of the latest follow-up or later exact plan, to restrict a join to."""
+    ed = Path(workdir) / "refine" / "exact"
+    tag = _exact_tag(Path(workdir) / "refine") - 1
+    f = ed / f"followup{tag}.pkl"
+    if f.exists():
+        with open(f, "rb") as fh:
+            return set(pickle.load(fh))
+    with open(ed / f"plan{tag}.pkl", "rb") as fh:
+        return {i for v in pickle.load(fh)["windows"].values() for i in v["sites"]}
+
+
 def run_exact(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
               max_cached: int = 400) -> None:
     """Run the latest exact plan (resumable)."""
@@ -1787,7 +1863,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
     ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
-                                        "exact-plan", "exact-run", "exact-join"])
+                                        "exact-plan", "exact-followup", "exact-run", "exact-join"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
     ap.add_argument("--workers", type=int, default=3)
@@ -1796,6 +1872,8 @@ def main(argv=None) -> None:
     ap.add_argument("--limit", type=int, help="process at most this many windows")
     ap.add_argument("--windows", nargs="*", help="only these windows, as TX_TY")
     ap.add_argument("--new", type=Path, help="reseat: directory of the new 50 m layers")
+    ap.add_argument("--latest", action="store_true",
+                    help="exact-join: only the sites of the latest plan (catch-up and follow-up passes)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if a.command == "run":
@@ -1811,10 +1889,12 @@ def main(argv=None) -> None:
         run_pass(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     elif a.command == "exact-plan":
         plan_exact(a.workdir, a.outdir, a.workers)
+    elif a.command == "exact-followup":
+        plan_followup(a.workdir, a.outdir)
     elif a.command == "exact-run":
         run_exact(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     elif a.command == "exact-join":
-        join_exact(a.workdir, a.outdir, a.workers)  # every site
+        join_exact(a.workdir, a.outdir, a.workers, only=_latest_only(a.workdir) if a.latest else None)
     else:
         from .publish import write_refined
         write_refined(a.workdir, a.outdir, workers=a.workers)
