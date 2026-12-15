@@ -589,3 +589,21 @@ def test_read_dtm_fills_gaps_in_priority_order(tmp_path):
     z = read_dtm([tmp_path / "a.tif", tmp_path / "b.tif"], (1000, 1000, 1010, 1010))
     assert (z[:, :5] == 5.0).all()  # the first source wins where it has data
     assert np.allclose(z[:, 5], 9.0) and np.allclose(z[:, 6:], 7.0)
+
+
+def test_gap_ends_take_coarse_membership():
+    """A 1 m path stopping against a hole in the DTM takes the 50 m answer; one stopping
+    against the sea does not."""
+    from protected_area_watersheds.refine import _gap_ends
+
+    n = 6
+    dirs = np.zeros((n, n), np.uint8)
+    valid = np.ones((n, n), bool)
+    nocov = np.zeros((n, n), bool)
+    valid[2, 0] = False  # sea (not a coverage gap)
+    valid[2, 5] = nocov[2, 5] = False, True  # survey gap
+    dirs[~valid] = 255
+    dirs[2, 1] = dirs[2, 4] = 8  # cells draining off the data
+    ends = _gap_ends(dirs.reshape(-1), valid.reshape(-1), nocov.reshape(-1), n).reshape(n, n)
+    assert ends[2, 4] and not ends[2, 1]
+    assert ends.sum() == 1

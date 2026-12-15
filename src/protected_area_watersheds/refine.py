@@ -757,6 +757,9 @@ def exact_window(key, zips: list[str]) -> dict:
         if w50.any():
             active[_up(w50).reshape(-1)] = 0
             stats["water_cells"] = int(w50.sum())
+    gap_ends = _gap_ends(dirs, valid, nocov, n1)
+    active[gap_ends] = 0
+    stats["gap_ends"] = int(gap_ends.sum())
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
     sites = _W["sites"]
     for g0 in range(0, len(job["sites"]), 64):
@@ -788,6 +791,28 @@ def exact_window(key, zips: list[str]) -> dict:
         del out, ex
     stats["seconds"] = round(time.time() - t0, 1)
     return stats
+
+
+def _gap_ends(dirs: np.ndarray, valid: np.ndarray, nocov: np.ndarray, n: int) -> np.ndarray:
+    """Flat index mask of cells whose 1 m path ends against a gap in the DTM coverage.
+
+    Priority flooding drains every cell to the edge of the data, so a path that reaches
+    a hole in the survey stops there with no direction.  Such a path has not reached the
+    sea or left the catchment: it takes the 50 m membership of the cell where it stops.
+    (Cells stopping against the sea keep no membership.)
+    """
+    ends = (valid & (dirs >= 8)).reshape(n, n)
+    gap = nocov.reshape(n, n)
+    near = np.zeros_like(gap)
+    near[1:, :] |= gap[:-1, :]
+    near[:-1, :] |= gap[1:, :]
+    near[:, 1:] |= gap[:, :-1]
+    near[:, :-1] |= gap[:, 1:]
+    near[1:, 1:] |= gap[:-1, :-1]
+    near[1:, :-1] |= gap[:-1, 1:]
+    near[:-1, 1:] |= gap[1:, :-1]
+    near[:-1, :-1] |= gap[1:, 1:]
+    return (ends & near).reshape(-1)
 
 
 def _polygonise(core_l: np.ndarray, core, site_idx: list[int]) -> list:
