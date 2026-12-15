@@ -1815,6 +1815,40 @@ def plan_coverage(workdir: Path, outdir: Path, extra_keys=(), source_dir: Path |
     os.replace(rdir / "windows.part", path)
     return plan_exact_sites(workdir, outdir, entries)
 
+def extend_index(workdir: Path, outdir: Path, source_dir: Path | None = None, squares=None) -> int:
+    """Give DTM sources to every window inside a 50 m watershed that has none yet.
+
+    :func:`plan_coverage` indexes only the windows a 50 m boundary crosses (and their
+    neighbours); where the 1 m boundary moves further, :func:`plan_exact` can only
+    follow it into indexed windows.  Entries cost nothing until a plan uses them.
+    Returns the number of windows added."""
+    from . import dtm_sources
+
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    path = rdir / "windows.pkl"
+    with open(path, "rb") as f:
+        prep = pickle.load(f)
+    index = prep["index"]
+    p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values
+    x0, y0, x1, y1 = shapely.total_bounds(p50)
+    keys = [(tx, ty) for tx in range(int(x0 // TILE), int(x1 // TILE) + 1)
+            for ty in range(int(y0 // TILE), int(y1 // TILE) + 1) if (tx, ty) not in index]
+    boxes = shapely.box(*np.array([(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
+                                   for tx, ty in keys]).T)
+    hit = np.unique(shapely.STRtree(p50).query(boxes, predicate="intersects")[0])
+    want = {keys[b] for b in hit}
+    src = dtm_sources.tile_sources(want, source_dir or workdir / "dtm_sources", rdir / "tiles",
+                                   tile_origin, squares=squares)
+    added = {k: v for k, v in src.items() if v}
+    index.update(added)
+    log.info("index: %d windows inside watersheds had no entry, %d now have sources", len(want), len(added))
+    with open(rdir / "windows.part", "wb") as f:
+        pickle.dump(prep, f)
+    os.replace(rdir / "windows.part", path)
+    return len(added)
+
+
 def plan_followup(workdir: Path, outdir: Path) -> int:
     """Plan the follow-up exact pass for watersheds that kept a 50 m boundary.
 
@@ -2045,7 +2079,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
     ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
-                                        "exact-plan", "exact-followup", "exact-coverage", "exact-run",
+                                        "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-run",
                                         "exact-join"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
@@ -2075,6 +2109,8 @@ def main(argv=None) -> None:
     elif a.command == "exact-coverage":
         extra = [tuple(map(int, w.split("_"))) for w in a.windows] if a.windows else ()
         plan_coverage(a.workdir, a.outdir, extra)
+    elif a.command == "exact-index":
+        extend_index(a.workdir, a.outdir)
     elif a.command == "exact-followup":
         plan_followup(a.workdir, a.outdir)
     elif a.command == "exact-run":
