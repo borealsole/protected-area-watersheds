@@ -174,23 +174,65 @@ def osm_features(bbox, cache_dir: Path) -> dict[str, gpd.GeoDataFrame]:
     return {k: gpd.read_file(cache, layer=k) for k in ("culverts", "roads", "rails")}
 
 
-def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: float = 15.0) -> int:
+CULVERT_EXTEND_M = 10.0   # lines are extended this far beyond each end
+CULVERT_END_RADIUS_M = 5.0  # the channel level at an end is the lowest ground this close to it
+CULVERT_DEPTH_M = 0.5     # and the culvert is cut this far below that level
+
+
+def _extended(ln, ext: float):
+    """``ln`` extended by ``ext`` metres straight on beyond both ends."""
+    c = np.asarray(ln.coords, float)[:, :2]
+    if len(c) < 2 or ext <= 0:
+        return ln
+    out = [c]
+    for end, nxt, front in ((c[0], c[1], True), (c[-1], c[-2], False)):
+        v = end - nxt
+        n = np.hypot(*v)
+        if n == 0:
+            continue
+        p = end + v / n * ext
+        out = [p[None]] + out if front else out + [p[None]]
+    return shapely.LineString(np.vstack(out))
+
+
+def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: float = 15.0,
+                  extend: float = CULVERT_EXTEND_M, end_radius: float = CULVERT_END_RADIUS_M,
+                  depth: float = CULVERT_DEPTH_M) -> int:
     """Open culverts in a DTM window (in place).  Returns the cells lowered.
 
-    *Lines* (OSM culverted waterways, and waterways under OSM bridges) are lowered to the lower of their two
-    end elevations, so water can pass along them under the embankment.
+    *Lines* (OSM culverted waterways, waterways under OSM bridges, and mapped
+    watercourses where they cross a road or railway) are extended by ``extend``
+    metres beyond both ends, so that they reach past the embankment even where
+    the mapped line stops on its slope, and every cell along them is lowered
+    to ``depth`` below the lowest ground within ``end_radius`` of either
+    (extended) end: the channel on the lower side.
     *Points* (River Obstacles culverts, which lie on the watercourse but carry
-    no direction) open a pass: every cell within ``radius`` is lowered to the
-    lowest elevation in that disc, which spans a typical road or railway
-    embankment.
+    no direction) open a pass: every cell within ``radius`` is lowered to
+    ``depth`` below the lowest elevation in that disc, which spans a typical
+    road or railway embankment.
     """
     nrows, ncols = z.shape
     lowered = 0
     inv = ~transform
+    er = int(np.ceil(end_radius))
+    eyy, exx = np.mgrid[-er:er + 1, -er:er + 1]
+    edisc = (exx ** 2 + eyy ** 2) <= end_radius ** 2
 
     def cell(x, y):
         c, r = inv * (x, y)
-        return int(r), int(c)
+        return int(np.floor(r)), int(np.floor(c))
+
+    def end_level(x, y):
+        r, c = cell(x, y)
+        r0, r1, c0, c1 = r - er, r + er + 1, c - er, c + er + 1
+        if r1 <= 0 or c1 <= 0 or r0 >= nrows or c0 >= ncols:
+            return np.nan
+        rr0, cc0 = max(r0, 0), max(c0, 0)
+        win = z[rr0:min(r1, nrows), cc0:min(c1, ncols)]
+        d = edisc[rr0 - r0:rr0 - r0 + win.shape[0], cc0 - c0:cc0 - c0 + win.shape[1]]
+        v = win[d]
+        v = v[np.isfinite(v)]
+        return float(v.min()) if v.size else np.nan
 
     if lines is not None:
         for g in lines:
@@ -198,6 +240,7 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
             for ln in parts:
                 if ln.is_empty or ln.geom_type != "LineString":
                     continue
+                ln = _extended(ln, extend)
                 # rasterize in the line's own bounding box, clipped to the window
                 bx0, by0, bx1, by1 = ln.bounds
                 c0, r1 = inv * (bx0, by0)
@@ -212,14 +255,11 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
                                        all_touched=True, dtype=np.uint8).astype(bool)
                 if not m.any():
                     continue
-                ends = []
-                for x, y in (ln.coords[0], ln.coords[-1]):
-                    r, c = cell(x, y)
-                    if 0 <= r < nrows and 0 <= c < ncols and np.isfinite(z[r, c]):
-                        ends.append(z[r, c])
+                ends = [end_level(x, y) for x, y in (ln.coords[0], ln.coords[-1])]
+                ends = [e for e in ends if np.isfinite(e)]
                 if not ends:
                     continue
-                level = np.float32(min(ends))
+                level = np.float32(min(ends) - depth)
                 sel = m & (sub > level)
                 sub[sel] = level
                 lowered += int(sel.sum())
@@ -236,7 +276,7 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
             vals = win[disc]
             if not np.isfinite(vals).any():
                 continue
-            level = np.float32(np.nanmin(vals))
+            level = np.float32(np.nanmin(vals) - depth)
             sel = disc & (win > level)
             win[sel] = level
             lowered += int(sel.sum())
@@ -373,3 +413,127 @@ def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") -> dict[
         gpd.GeoDataFrame(geometry=parts, crs=27700).to_parquet(paths["osm_bridge_waterways"])
         log.info("OSM waterways under bridges: %d pieces", len(parts))
     return paths
+
+
+# --- crossings of mapped watercourses with roads and railways ----------------
+
+NETWORK_ROAD_CLASSES = ROAD_CLASSES + ("track",)
+NETWORK_RAIL_CLASSES = ("standard_gauge", "narrow_gauge", "light_rail", "unknown")
+CROSSING_HALF_M = 25.0      # a crossing culvert runs this far along the watercourse each side
+CROSSING_CLEAR_M = 20.0     # no crossing culvert within this distance of a mapped culvert or bridge
+
+
+def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") -> dict[str, Path]:
+    """Fetch (once) roads and railways, and OSM waterway lines that are not culverted, for ``bbox``.
+
+    ``roads_<name>.parquet``: Overture transportation segments (BNG) of the classes in
+    :data:`NETWORK_ROAD_CLASSES` and :data:`NETWORK_RAIL_CLASSES`, with ``subtype`` and
+    ``class``.  ``waterways_<name>.parquet``: OSM waterway lines (canals and culverted
+    stretches excluded), with ``waterway``.
+    """
+    import pyarrow.compute as pc
+
+    cache_dir = Path(cache_dir)
+    paths = {k: cache_dir / f"{k}_{name}.parquet" for k in ("roads", "waterways")}
+    to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
+    tr = lambda g: shapely.transform(g, lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1])))
+    if not paths["roads"].exists():
+        sub, cls, geoms = [], [], []
+        for b in _scan("theme=transportation/type=segment", bbox, ["subtype", "class"],
+                       pc.field("subtype").isin(["road", "rail"])):
+            g = shapely.from_wkb(b.column("geometry").to_numpy(zero_copy_only=False))
+            s_ = np.array(b.column("subtype").to_pylist(), object)
+            c_ = np.array(b.column("class").to_pylist(), object)
+            ok = ((s_ == "road") & np.isin(c_, list(NETWORK_ROAD_CLASSES))) | \
+                 ((s_ == "rail") & np.isin(c_, list(NETWORK_RAIL_CLASSES)))
+            sub.append(s_[ok]); cls.append(c_[ok]); geoms.append(g[ok])
+        gpd.GeoDataFrame({"subtype": np.concatenate(sub), "class": np.concatenate(cls)},
+                         geometry=tr(np.concatenate(geoms)), crs=27700).to_parquet(paths["roads"])
+    if not paths["waterways"].exists():
+        ww, geoms = [], []
+        for b in _scan("theme=base/type=water", bbox, ["subtype", "class", "source_tags"],
+                       pc.field("subtype").isin(["stream", "river", "canal", "water"])):
+            g = shapely.from_wkb(b.column("geometry").to_numpy(zero_copy_only=False))
+            lines = np.isin(shapely.get_type_id(g), [1, 5])
+            for gg, tg, ok in zip(g, b.column("source_tags").to_pylist(), lines):
+                tg = dict(tg) if tg else {}
+                w = tg.get("waterway")
+                if (ok and w in ("river", "stream", "drain", "ditch")
+                        and tg.get("tunnel") not in TUNNEL_VALUES):
+                    ww.append(w); geoms.append(gg)
+        gpd.GeoDataFrame({"waterway": ww}, geometry=tr(np.array(geoms)), crs=27700).to_parquet(paths["waterways"])
+    return paths
+
+
+def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, name: str = "england") -> Path:
+    """Fetch (once) culverts where a mapped watercourse crosses a road or railway.
+
+    A watercourse (an OSM waterway from :func:`network_extracts`, or an OS Open Rivers
+    link other than a canal) that crosses a road, track or railway must pass under it,
+    through a culvert or a bridge.  Where no OSM culvert, River Obstacles culvert or OSM
+    bridge is mapped within :data:`CROSSING_CLEAR_M` of the crossing, the watercourse
+    within :data:`CROSSING_HALF_M` of it is written to ``crossing_culverts_<name>.parquet``
+    (lines, BNG; columns ``source`` and ``crossing``, the road or rail class), to be
+    opened like a mapped culvert.
+    """
+    import pyogrio
+    import shapely.ops
+
+    cache_dir = Path(cache_dir)
+    out = cache_dir / f"crossing_culverts_{name}.parquet"
+    if out.exists():
+        return out
+    net = network_extracts(cache_dir, bbox, name)
+    ex = extracts(cache_dir, bbox, name)
+    roads = gpd.read_parquet(net["roads"])
+    rcls = np.where(roads.subtype.values == "rail", "rail", roads["class"].values)
+    rg = roads.geometry.values
+    del roads
+    ww = gpd.read_parquet(net["waterways"]).geometry.values
+    rv = pyogrio.read_dataframe(rivers_gpkg, layer="watercourse_link", columns=["form"], bbox=bbox)
+    rv = rv[rv.form != "canal"].geometry.values
+    clear = np.concatenate([gpd.read_parquet(ex[k]).geometry.values
+                            for k in ("osm_culverts", "osm_bridge_waterways", "ro_culverts")])
+    ctree = shapely.STRtree(clear)
+    rtree = shapely.STRtree(rg)
+    rows = []
+    for source, lines in (("osm", ww), ("os_open_rivers", rv)):
+        lines = np.asarray(shapely.line_merge(lines), object)
+        li, ri = rtree.query(lines, predicate="intersects")
+        pts = shapely.intersection(lines[li], rg[ri])
+        for l, r, p in zip(li, ri, pts):
+            for q in shapely.get_parts(p):
+                if q.geom_type != "Point":
+                    q = shapely.centroid(q)
+                rows.append((source, rcls[r], l, q))
+        log.info("%s: %d watercourse-road crossings", source, len(rows))
+    src = np.array([r[0] for r in rows], object)
+    kind = np.array([r[1] for r in rows], object)
+    li = np.array([r[2] for r in rows])
+    pt = np.array([r[3] for r in rows], object)
+    near = np.zeros(len(pt), bool)
+    near[np.unique(ctree.query(pt, predicate="dwithin", distance=CROSSING_CLEAR_M)[0])] = True
+    # one crossing per place (a road can be split into several segments at a crossing)
+    key = np.char.add(np.char.add((shapely.get_x(pt) // 5).astype(int).astype(str), "_"),
+                      (shapely.get_y(pt) // 5).astype(int).astype(str))
+    _, first = np.unique(key, return_index=True)
+    keep = np.zeros(len(pt), bool)
+    keep[first] = True
+    keep &= ~near
+    geoms = []
+    for s_, l, p in zip(src[keep], li[keep], pt[keep]):
+        line = (ww if s_ == "osm" else rv)[l]
+        line = shapely.line_merge(line)
+        if line.geom_type != "LineString":
+            line = min(shapely.get_parts(line), key=lambda g: g.distance(p))
+        d = line.project(p)
+        geoms.append(shapely.ops.substring(line, max(d - CROSSING_HALF_M, 0), min(d + CROSSING_HALF_M, line.length)))
+    gpd.GeoDataFrame({"source": src[keep], "crossing": kind[keep]}, geometry=geoms, crs=27700).to_parquet(out)
+    log.info("crossing culverts: %d (of %d crossings; %d already have a culvert or bridge)",
+             int(keep.sum()), len(pt), int(near.sum()))
+    return out
+
+
+def all_crossing_culverts(cache_dir: Path, rivers_gpkg: Path) -> list[Path]:
+    """:func:`crossing_culverts` for ``ENGLAND_BBOX`` and ``NORTH_BBOX``."""
+    return [crossing_culverts(cache_dir, rivers_gpkg), crossing_culverts(cache_dir, rivers_gpkg, NORTH_BBOX, "north")]

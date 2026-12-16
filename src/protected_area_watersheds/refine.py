@@ -499,6 +499,9 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
 
     _W["ro"], _W["osm"], _W["bridge"] = cat("ro_culverts"), cat("osm_culverts"), cat("osm_bridge_waterways")
     _W["rivers_gpkg"] = next(wd.glob("raw/**/oprvrs_gb.gpkg"))
+    cx = sorted(rdir.glob("crossing_culverts_*.parquet"))
+    _W["cross"] = (gpd.GeoSeries(pd.concat([gpd.read_parquet(f).geometry for f in cx], ignore_index=True), crs=27700)
+                   if cx else gpd.GeoSeries([], crs=27700))
     _W["rdir"] = rdir
 
 
@@ -641,6 +644,8 @@ def window_dirs(key, zips: list[str]) -> dict | None:
     lowered = culverts.burn_culverts(z, transform, lines=_in_bbox(_W["osm"], bbox))
     lowered += culverts.burn_culverts(z, transform, lines=_in_bbox(_W["bridge"], bbox))
     lowered += culverts.burn_culverts(z, transform, points=_in_bbox(_W["ro"], bbox))
+    if len(_W["cross"]):
+        lowered += culverts.burn_culverts(z, transform, lines=_in_bbox(_W["cross"], bbox))
     out["stats"]["culvert_cells_lowered"] = int(lowered)
     rv = pyogrio.read_dataframe(_W["rivers_gpkg"], layer="watercourse_link", columns=["form"],
                                 where="form <> 'canal'", bbox=bbox)
@@ -1024,10 +1029,91 @@ def _assemble_site(i: int) -> tuple[int, bytes, float, bool]:
         if seam > FALLBACK_SEAM_M[1] or (seam > FALLBACK_SEAM_M[0]
                                          and seam > FALLBACK_SEAM_SHARE * shapely.length(shapely.boundary(g))):
             g, fell_back = shapely.union(p50, site), True
+    if not fell_back and _A.get("density") is not None:
+        g = _fill_urban(g, p50)
     if _A["simplify"] > 0:
         # simplifying can cut corners off a small site; add it back
         g = shapely.union(shapely.simplify(g, _A["simplify"], preserve_topology=True), site)
     return i, shapely.to_wkb(shapely.make_valid(g)), seam, fell_back
+
+
+# --- dense urban land enclosed by a watershed ---------------------------------
+#
+# In dense street grids the 1 m divide follows kerbs, walls and road cambers while
+# the water goes into sewers, so the 1 m answer can cut a block of town out of a
+# catchment that surrounds it.  Such a block is put back.
+
+DENSITY_CELL = 100          # m, cells of the road density grid
+DENSITY_RADIUS_CELLS = 2    # density is averaged over 5 x 5 cells (500 m)
+URBAN_KM_PER_KM2 = 15.0     # road length per area above which land counts as dense urban
+URBAN_ENCLOSED_SHARE = 0.8  # share of a cut-off block's edge that must border the watershed
+URBAN_MIN_M2 = 2500.0
+
+
+def road_density(workdir: Path) -> Path:
+    """Build (once) ``refine/road_density_100m.npy``: km of road per km² on a 100 m grid over
+    the 700 km extent (row 0 at the north), averaged over 500 m, from the roads of
+    :func:`culverts.network_extracts` (railways and tracks excluded)."""
+    rdir = Path(workdir) / "refine"
+    out = rdir / "road_density_100m.npy"
+    if out.exists():
+        return out
+    n = GRID_N * CELL // DENSITY_CELL
+    acc = np.zeros(n * n, np.float64)
+    for f in sorted(rdir.glob("roads_*.parquet")):
+        r = gpd.read_parquet(f)
+        g = r.geometry.values[(r.subtype.values == "road") & (r["class"].values != "track")]
+        del r
+        for k in range(0, len(g), 500_000):
+            part = shapely.segmentize(g[k:k + 500_000], 10.0)
+            xy, idx = shapely.get_coordinates(part, return_index=True)
+            w = shapely.length(part)[idx] / np.bincount(idx, minlength=len(part))[idx]
+            col = (xy[:, 0] // DENSITY_CELL).astype(np.int64)
+            row = ((GRID_N * CELL - xy[:, 1]) // DENSITY_CELL).astype(np.int64)
+            ok = (col >= 0) & (col < n) & (row >= 0) & (row < n)
+            acc += np.bincount(row[ok] * n + col[ok], weights=w[ok], minlength=n * n)
+    a = acc.reshape(n, n)
+    k = DENSITY_RADIUS_CELLS
+    c = np.pad(a, k).cumsum(0).cumsum(1)
+    c = np.pad(c, ((1, 0), (1, 0)))
+    s = c[2 * k + 1:, 2 * k + 1:] - c[:-2 * k - 1, 2 * k + 1:] - c[2 * k + 1:, :-2 * k - 1] + c[:-2 * k - 1, :-2 * k - 1]
+    dens = (s / 1000.0) / ((2 * k + 1) ** 2 * (DENSITY_CELL / 1000.0) ** 2)
+    np.save(out, dens.astype(np.float32))
+    return out
+
+
+def _density_of(poly, dens) -> float:
+    """Mean road density (km/km²) over the 100 m cells whose centres lie in ``poly``."""
+    x0, y0, x1, y1 = poly.bounds
+    c0, c1 = int(x0 // DENSITY_CELL), int(x1 // DENSITY_CELL) + 1
+    r0, r1 = int((GRID_N * CELL - y1) // DENSITY_CELL), int((GRID_N * CELL - y0) // DENSITY_CELL) + 1
+    cc, rr = np.meshgrid(np.arange(c0, c1), np.arange(r0, r1))
+    xs, ys = cc * DENSITY_CELL + DENSITY_CELL / 2, GRID_N * CELL - rr * DENSITY_CELL - DENSITY_CELL / 2
+    inside = shapely.contains_xy(poly, xs, ys)
+    if not inside.any():
+        p = poly.representative_point()
+        return float(dens[int((GRID_N * CELL - p.y) // DENSITY_CELL), int(p.x // DENSITY_CELL)])
+    return float(dens[rr[inside], cc[inside]].mean())
+
+
+def _fill_urban(g, p50):
+    """``g`` with dense urban blocks that it (nearly) encloses added back: holes in it, and
+    land the 50 m watershed has but ``g`` lacks, where at least
+    :data:`URBAN_ENCLOSED_SHARE` of the block's edge borders ``g`` and the road density
+    over it is at least :data:`URBAN_KM_PER_KM2`."""
+    dens = _A["density"]
+    cands = [shapely.Polygon(r) for p in shapely.get_parts(g) for r in p.interiors]
+    cands += list(shapely.get_parts(shapely.difference(p50, g)))
+    add = []
+    for c in cands:
+        if c.area < URBAN_MIN_M2 or _density_of(c, dens) < URBAN_KM_PER_KM2:
+            continue
+        x0, y0, x1, y1 = c.bounds
+        local = shapely.clip_by_rect(g, x0 - 5, y0 - 5, x1 + 5, y1 + 5)
+        shared = shapely.intersection(shapely.boundary(c), shapely.buffer(local, 1.0)).length
+        if shared >= URBAN_ENCLOSED_SHARE * c.length:
+            add.append(c)
+    return shapely.union_all([g] + add) if add else g
 
 
 # A refined watershed keeps its 50 m geometry if its seams total more than the second
@@ -1059,8 +1145,9 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
             wk.append(w)
     log.info("%d pieces from %d windows for %d sites", sum(len(v[0]) for v in parts.values()),
              len(files), len(parts))
+    dpath = rdir / "road_density_100m.npy"
     _A.update(p50=pub.geometry.values, sites=sites.geometry.values, parts=parts, simplify=simplify,
-              fallback=fallback)
+              fallback=fallback, density=np.load(dpath, mmap_mode="r") if dpath.exists() else None)
     geoms = list(pub.geometry.values)
     if simplify > 0:
         rest = [i for i in range(len(pub)) if i not in parts]
@@ -2039,6 +2126,60 @@ def _join_group(f: str):
     return (tx, ty), [pieces[b] for b in mine]
 
 
+def plan_relabel(workdir: Path, windows) -> int:
+    """Write an exact plan that relabels ``windows`` for every site with a labelling there,
+    each with the 50 m mask of its latest labelling (after a change to the window inputs,
+    such as the culverts or the gap rule).  Returns the plan's tag."""
+    rdir = Path(workdir) / "refine"
+    windows = set(windows)
+    plans: dict = {}
+    out: dict = {}
+    for (w, i), f in _exact_done(rdir).items():
+        if w not in windows:
+            continue
+        tag = int(f.stem.split("_")[2])
+        if tag not in plans:
+            with open(rdir / "exact" / f"plan{tag}.pkl", "rb") as fh:
+                plans[tag] = pickle.load(fh)["windows"]
+        job = plans[tag][w]
+        j = job["sites"].index(i)
+        e = out.setdefault(w, {"sites": [], "masks": []})
+        e["sites"].append(i)
+        e["masks"].append(job["masks"][j])
+    tag = _exact_tag(rdir)
+    with open(rdir / "exact" / f"plan{tag}.pkl", "wb") as fh:
+        pickle.dump({"tag": tag, "windows": out}, fh)
+    log.info("relabel plan %d: %d windows, %d site-windows", tag, len(out), sum(len(v["sites"]) for v in out.values()))
+    return tag
+
+
+CULVERT_PLAN_M = 30.0
+
+
+def plan_culverts(workdir: Path, outdir: Path) -> int:
+    """Plan relabelling the windows where a culvert (a crossing culvert, or a mapped culvert
+    or bridge, now burned deeper) lies within :data:`CULVERT_PLAN_M` of a refined
+    watershed boundary in ``outdir``: where the culverts can move a divide."""
+    rdir = Path(workdir) / "refine"
+    pub = load_published(Path(outdir))
+    pub = pub[pub.lidar_1m]
+    feats = [gpd.read_parquet(f).geometry.values for f in sorted(rdir.glob("crossing_culverts_*.parquet"))]
+    for e in culverts.all_extracts(rdir):
+        feats += [gpd.read_parquet(e[k]).geometry.values for k in ("osm_culverts", "osm_bridge_waterways", "ro_culverts")]
+    feats = np.concatenate(feats)
+    tree = shapely.STRtree(feats)
+    hit = np.zeros(len(feats), bool)
+    for b in shapely.boundary(pub.geometry.values):
+        hit[tree.query(b, predicate="dwithin", distance=CULVERT_PLAN_M)] = True
+    windows = set()
+    for x0, y0, x1, y1 in shapely.bounds(shapely.buffer(feats[hit], culverts.CULVERT_EXTEND_M + 5)):
+        for tx in range(int(x0 // TILE), int(x1 // TILE) + 1):
+            for ty in range(int(y0 // TILE), int(y1 // TILE) + 1):
+                windows.add((tx, ty))
+    log.info("%d culverts and crossings near refined boundaries, in %d windows", int(hit.sum()), len(windows))
+    return plan_relabel(workdir, windows)
+
+
 def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
     """Join every exact labelling and write its pieces (replacing the site's pieces in
     those windows); with ``only``, rewrite only those sites' pieces (the exits of every
@@ -2104,7 +2245,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
     ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
-                                        "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-run",
+                                        "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-culverts", "exact-run",
                                         "exact-join"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
@@ -2136,6 +2277,10 @@ def main(argv=None) -> None:
         plan_coverage(a.workdir, a.outdir, extra)
     elif a.command == "exact-index":
         extend_index(a.workdir, a.outdir)
+    elif a.command == "exact-culverts":
+        culverts.all_crossing_culverts(a.workdir / "refine", next(a.workdir.glob("raw/**/oprvrs_gb.gpkg")))
+        road_density(a.workdir)
+        plan_culverts(a.workdir, a.outdir)
     elif a.command == "exact-followup":
         plan_followup(a.workdir, a.outdir)
     elif a.command == "exact-run":

@@ -390,10 +390,11 @@ def test_culvert_burning_opens_embankment():
     line = shapely.LineString([(20.5, 40 - 16.5), (20.5, 40 - 24.5)])
     zl = z.copy()
     assert burn_culverts(zl, tr, lines=[line]) > 0
-    assert (zl[18:23, 20] == 10.0).all() and (zl[18:23, 5] == 14.0).all()
+    # cut 0.5 m below the channel at its ends
+    assert (zl[18:23, 20] == 9.5).all() and (zl[18:23, 5] == 14.0).all()
     zp = z.copy()
     assert burn_culverts(zp, tr, points=[shapely.Point(20.5, 40 - 20.5)], radius=5) > 0
-    assert (zp[18:23, 20] == 10.0).all() and (zp[18:23, 5] == 14.0).all()
+    assert (zp[18:23, 20] == 9.5).all() and (zp[18:23, 5] == 14.0).all()
 
 
 def test_refine_tile_ids_and_helpers():
@@ -607,3 +608,32 @@ def test_gap_ends_take_coarse_membership():
     ends = _gap_ends(dirs.reshape(-1), valid.reshape(-1), nocov.reshape(-1), n).reshape(n, n)
     assert ends[2, 4] and not ends[2, 1]
     assert ends.sum() == 1
+
+
+def test_culvert_is_extended_and_cut_below_the_channel():
+    """A culvert mapped only part-way through an embankment still opens it."""
+    import shapely
+    from rasterio.transform import from_origin
+    from protected_area_watersheds.culverts import burn_culverts
+
+    z = np.full((40, 40), 10.0, np.float32)
+    z[:, 18:22] = 14.0  # embankment, columns 18-21
+    line = shapely.LineString([(19.5, 20.5), (20.5, 20.5)])  # mapped across its crest only
+    burn_culverts(z, from_origin(0, 40, 1, 1), lines=[line])
+    assert (z[19, 15:25] <= 9.5 + 1e-6).all()
+
+
+def test_dense_urban_block_enclosed_by_the_watershed_is_added():
+    import shapely
+    import protected_area_watersheds.refine as R
+
+    g = shapely.box(0, 0, 1000, 1000).difference(shapely.box(400, 400, 600, 600))
+    p50 = shapely.box(0, 0, 1000, 1000)
+    n = R.GRID_N * R.CELL // R.DENSITY_CELL
+    R._A["density"] = np.full((n, n), 20.0, np.float32)
+    try:
+        assert R._fill_urban(g, p50).area == p50.area
+        R._A["density"] = np.full((n, n), 5.0, np.float32)
+        assert R._fill_urban(g, p50).area == g.area
+    finally:
+        R._A.clear()
