@@ -1,0 +1,148 @@
+"""Write the 1 m-refined watershed layers (see :mod:`.refine`)."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+
+import numpy as np
+import pyarrow.parquet as pq
+import shapely
+
+from . import __version__
+from .culverts import OVERTURE_RELEASE
+from .lidar_dtm import DTM_ATTRIBUTION, DTM_PAGE, DTM_TITLE
+from .pipeline import _write_geopackage, _write_geoparquet
+from .refine import (
+    BAND_M,
+    BURN_DEPTH,
+    FALLBACK_SEAM_M,
+    FALLBACK_SEAM_SHARE,
+    LAYERS,
+    MARGIN,
+    SEA_LEVEL,
+    TILE,
+    assemble,
+    base50_dir,
+)
+
+log = logging.getLogger(__name__)
+
+SIMPLIFY_M = 2.0
+RO_SOURCE = ("River Obstacles (culverts), Environment Agency and the Rivers Trust, "
+             "https://river-obstacles-theriverstrust.hub.arcgis.com/ (OGL v3.0)")
+OSM_SOURCE = ("OpenStreetMap culverted waterways, bridges and waterways under bridges, read from the "
+              f"Overture Maps release {OVERTURE_RELEASE} (https://overturemaps.org/), ODbL v1.0")
+ODBL_NOTICE = ("Contains information from OpenStreetMap, which is made available here under the "
+               "Open Database Licence (ODbL), https://opendatacommons.org/licenses/odbl/1-0/ "
+               "(the watersheds are a Produced Work; no OpenStreetMap data is included).")
+
+
+REFINE_ATTRIBUTIONS = (
+    DTM_ATTRIBUTION[:-1] + " (LIDAR Composite DTM).",
+    "Contains Environment Agency information © Environment Agency and/or database right (National LIDAR Programme and LIDAR survey DTMs).",
+    "Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.",
+    "Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.",
+    "River Obstacles © Environment Agency copyright and/or database right 2021.",
+    "© OpenStreetMap contributors. © Overture Maps Foundation.",
+    "Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).",
+)
+
+
+def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
+                  workers: int = 4) -> dict[str, Path]:
+    workdir, outdir = Path(workdir), Path(outdir)
+    b50 = base50_dir(workdir, outdir)
+    gdf = assemble(workdir, b50, workers=workers, simplify=simplify, fallback=True)
+    out = {}
+    for k in LAYERS:
+        src = b50 / f"{k}_watersheds.parquet"
+        md = {kk.decode(): v.decode() for kk, v in (pq.read_metadata(src).metadata or {}).items()
+              if kk not in (b"geo", b"ARROW:schema", b"pandas")}
+        g = gdf[gdf.layer == k].drop(columns=["layer"]).reset_index(drop=True)
+        g.attrs = {}  # assemble() keeps each site's windows there; not for the file
+        g["watershed_area_50m_km2"] = g["watershed_area_km2"]
+        g["watershed_area_km2"] = np.round(shapely.area(g.geometry.values) / 1e6, 4)
+        g["lidar_1m"] = (g.pop("refined_windows") > 0) & ~g.pop("seam_fallback")
+        g = g.drop(columns=["seam_m"])
+        cols = [c for c in g.columns if c != "geometry"]
+        cols.insert(cols.index("watershed_area_km2") + 1, cols.pop(cols.index("watershed_area_50m_km2")))
+        g = g[cols + ["geometry"]]
+        proc = json.loads(md["processing"])
+        proc.update({"package": f"protected-area-watersheds {__version__}",
+                     "refine_1m": {"tile_m": TILE, "margin_m": MARGIN, "band_m": BAND_M,
+                                   "sea_level_m": SEA_LEVEL, "burn_depth_m": BURN_DEPTH,
+                                   "breach": True, "simplify_m": simplify,
+                                   "fallback_seam_m": list(FALLBACK_SEAM_M),
+                                   "fallback_seam_share": FALLBACK_SEAM_SHARE}})
+        md.update({
+            "description": (md["description"].replace(
+                "(by D8 overland flow on OS Terrain 50)",
+                "(by D8 overland flow on OS Terrain 50, with boundaries redrawn at 1 m from the "
+                "EA LIDAR Composite DTM, culverts and bridges opened)")),
+            "licence": md["licence"] + ". " + ODBL_NOTICE,
+            "attribution": " ".join([md["attribution"], *REFINE_ATTRIBUTIONS]),
+            "source_dtm_1m": f"{DTM_TITLE}, Environment Agency, {DTM_PAGE} (OGL v3.0)",
+            "source_culverts": f"{RO_SOURCE}; {OSM_SOURCE}",
+            "processing": json.dumps(proc),
+        })
+        path = outdir / f"{k}_watersheds.parquet"
+        _write_geoparquet(g, path, md)
+        path.with_suffix(".gpkg").unlink(missing_ok=True)  # stale 50 m copy; see write_geopackages
+        out[k] = path
+        log.info("wrote %s: %d watersheds, %d refined; %.1f MB", path.name, len(g),
+                 int(g.lidar_1m.sum()), path.stat().st_size / 1e6)
+    return out
+
+
+def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = False) -> list[Path]:
+    """Write a GeoPackage copy of each GeoParquet layer in ``outdir`` (into ``dest``).
+
+    The 1 m GeoPackages are too large to keep in git (over GitHub's 100 MB file limit), so
+    only the GeoParquet files are committed and the web map build makes these copies.  With
+    ``zipped`` each is packed into ``<name>.gpkg.zip`` (about a quarter of the size) together
+    with ``LICENCE.md`` when ``outdir`` has one, and the bare ``.gpkg`` is removed.
+    """
+    import zipfile
+
+    import geopandas as gpd
+
+    outdir = Path(outdir)
+    dest = Path(dest) if dest else outdir
+    dest.mkdir(parents=True, exist_ok=True)
+    written = []
+    for src in sorted(outdir.glob("*_watersheds.parquet")):
+        md = {k.decode(): v.decode() for k, v in (pq.read_metadata(src).metadata or {}).items()
+              if k not in (b"geo", b"ARROW:schema", b"pandas")}
+        path = dest / src.with_suffix(".gpkg").name
+        _write_geopackage(gpd.read_parquet(src), path, src.stem, md)
+        if zipped:
+            zpath = path.with_name(path.name + ".zip")
+            with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
+                z.write(path, path.name)
+                if (outdir / "LICENCE.md").exists():
+                    z.write(outdir / "LICENCE.md", "LICENCE.md")
+            path.unlink()
+            path = zpath
+        log.info("wrote %s (%.1f MB)", path, path.stat().st_size / 1e6)
+        written.append(path)
+    return written
+
+
+def main(argv=None) -> None:
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.publish",
+                                 description="Write GeoPackage copies of the GeoParquet outputs.")
+    ap.add_argument("command", choices=["gpkg"])
+    ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="directory of GeoParquet layers")
+    ap.add_argument("--dest", type=Path, help="where to write the GeoPackages (default: --outdir)")
+    ap.add_argument("--zip", action="store_true", help="pack each GeoPackage into a .gpkg.zip")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    write_geopackages(a.outdir, a.dest, zipped=a.zip)
+
+
+if __name__ == "__main__":
+    main()

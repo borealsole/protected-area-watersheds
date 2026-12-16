@@ -30,18 +30,14 @@ def main(argv=None) -> None:
                    help="do not burn OS Open Rivers into the DEM")
     p.add_argument("--burn-depth", type=float, default=10.0,
                    help="depth in metres to lower mapped watercourses (default: 10)")
-    p.add_argument("--nearshore-m", type=float, default=500.0,
-                   help="open sea further than this from land (m) is not crossed when "
-                        "tracing upstream (default: 500)")
-    p.add_argument("--no-estuaries", action="store_true",
-                   help="do not give sites that cover part of an estuary the catchment of the "
-                        "whole estuary")
-    p.add_argument("--estuary-min-ha", type=float, default=1.0,
-                   help="minimum coverage (ha, in parts at least one cell wide) of an estuary "
-                        "for a site to receive its whole catchment (default: 1)")
-    p.add_argument("--no-marine", action="store_true",
-                   help="do not give marine and coastal sites the land draining to the coastal "
-                        "water bodies and OSPAR assessment units they cover")
+    p.add_argument("--no-plume", action="store_true",
+                   help="do not follow river water through estuaries and the near-shore sea: "
+                        "sites receive only land draining into them directly")
+    p.add_argument("--plume-m", type=float, default=5000.0,
+                   help="how far beyond the coastal zone river water is followed (m, default: 5000)")
+    p.add_argument("--reach-m", type=float, default=1000.0,
+                   help="a site receives rivers whose seaward path passes within this distance "
+                        "of the water it covers (m, default: 1000)")
     p.add_argument("--simplify", type=float, default=0.0,
                    help="Douglas-Peucker tolerance (m) applied to raster watershed outlines")
     p.add_argument("--workers", type=int, default=4, help="parallel worker processes")
@@ -55,10 +51,9 @@ def main(argv=None) -> None:
     from .pipeline import Config, run
 
     run(Config(workdir=a.workdir, outdir=a.outdir, designations=a.designations,
-               bounds=tuple(a.bounds), burn_rivers=not a.no_burn, burn_depth=a.burn_depth, nearshore_m=a.nearshore_m,
+               bounds=tuple(a.bounds), burn_rivers=not a.no_burn, burn_depth=a.burn_depth,
                simplify=a.simplify, workers=a.workers,
-               estuaries=not a.no_estuaries, estuary_min_ha=a.estuary_min_ha,
-               marine=not a.no_marine))
+               plume=not a.no_plume, plume_m=a.plume_m, reach_m=a.reach_m))
 
 
 if __name__ == "__main__":

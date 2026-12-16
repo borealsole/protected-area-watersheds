@@ -283,11 +283,9 @@ def flow_accumulation(dirs, nrows, ncols):
 def upstream_cells(dirs, nrows, ncols, seeds, visited, queue, block):
     """Breadth-first search up the D8 tree from all ``seeds`` at once.
 
-    The search does not enter cells flagged in ``block`` (offshore sea)
-    unless they are seeds themselves: water is routed across the sea only to
-    give every cell a valid path out of the grid, and offshore those paths
-    are arbitrary, so a site must not inherit catchments whose water reaches
-    it only across open sea.
+    The search does not enter cells flagged in ``block`` unless they are
+    seeds themselves (for example water, to trace only the land that drains
+    into a site directly).
 
     ``visited`` (uint8, all zero on entry) and ``queue`` (int32, length >=
     number of grid cells) are caller-owned work buffers so that they can be
@@ -461,57 +459,3 @@ def open_sea_mask(z, nrows, ncols, min_cells, max_level=2.0):
             for t in range(size):
                 sea[comp[t]] = 1
     return sea
-
-
-@njit(cache=True)
-def offshore_mask(sea, valid, nrows, ncols, max_cells):
-    """Open-sea cells further than ``max_cells`` from land (5-7 chamfer distance).
-
-    Land is any valid cell that is not open sea.  Near-shore sea (harbours,
-    inlets, river mouths) is left traversable; only the offshore part, where
-    flat routing is arbitrary, is returned for blocking.
-    """
-    n = nrows * ncols
-    big = np.int32(1 << 30)
-    d = np.full(n, big, dtype=np.int32)
-    for i in range(n):
-        if valid[i] and sea[i] == 0:
-            d[i] = 0
-    # forward pass
-    for r in range(nrows):
-        for c in range(ncols):
-            i = r * ncols + c
-            v = d[i]
-            if c > 0 and d[i - 1] + 5 < v:
-                v = d[i - 1] + 5
-            if r > 0:
-                j = i - ncols
-                if d[j] + 5 < v:
-                    v = d[j] + 5
-                if c > 0 and d[j - 1] + 7 < v:
-                    v = d[j - 1] + 7
-                if c < ncols - 1 and d[j + 1] + 7 < v:
-                    v = d[j + 1] + 7
-            d[i] = v
-    # backward pass
-    for r in range(nrows - 1, -1, -1):
-        for c in range(ncols - 1, -1, -1):
-            i = r * ncols + c
-            v = d[i]
-            if c < ncols - 1 and d[i + 1] + 5 < v:
-                v = d[i + 1] + 5
-            if r < nrows - 1:
-                j = i + ncols
-                if d[j] + 5 < v:
-                    v = d[j] + 5
-                if c < ncols - 1 and d[j + 1] + 7 < v:
-                    v = d[j + 1] + 7
-                if c > 0 and d[j - 1] + 7 < v:
-                    v = d[j - 1] + 7
-            d[i] = v
-    out = np.zeros(n, dtype=np.uint8)
-    lim = 5 * max_cells
-    for i in range(n):
-        if sea[i] and d[i] > lim:
-            out[i] = 1
-    return out

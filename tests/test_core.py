@@ -158,17 +158,6 @@ def test_upstream_does_not_cross_open_sea():
     assert land <= up_marine
 
 
-def test_offshore_mask_keeps_harbour_traversable():
-    n = 60
-    sea = np.zeros((n, n), np.uint8)
-    sea[:, 30:] = 1  # open sea east of x=30
-    sea[20:24, 10:30] = 1  # a narrow harbour inlet
-    valid = np.ones((n, n), bool)
-    off = h.offshore_mask(sea.ravel(), valid.ravel(), n, n, 20).reshape(n, n)
-    assert not off[:, :48].any()  # within 20 cells of land
-    assert off[:, 51:].all()
-
-
 def test_ne_site_urls():
     from protected_area_watersheds.sources import NE_SITE_URL, SITE_DATASETS
 
@@ -181,67 +170,83 @@ def test_ne_site_urls():
         assert ds.ne_url("UK0012549") == NE_SITE_URL + "UK0012549"
 
 
-def test_covered_estuaries_ignores_boundary_slivers():
-    import geopandas as gpd
-    from shapely.geometry import box
+def _two_inlets():
+    """Land in the west (cols 0-14), sea beyond the DEM in the east (cols 15-29).
 
-    from protected_area_watersheds.estuaries import covered_estuaries
-
-    estuary = gpd.GeoDataFrame({"wb_id": ["E"], "name": ["Estuary"]},
-                               geometry=[box(0, 0, 2000, 500)], crs=27700)
-    sites = gpd.GeoSeries([
-        box(1500, 0, 3000, 500),   # covers 7.5 ha of the estuary: counts
-        box(-500, 495, 3000, 1000),  # 5 m sliver along the shore (1.75 ha): ignored
-        box(2000, 0, 3000, 500),   # only touches the estuary's end: ignored
-        box(100, 100, 150, 150),   # inside but only 0.25 ha: ignored
-    ], crs=27700)
-    assert covered_estuaries(sites, estuary) == [[0], [], [], []]
-
-
-def test_label_paths_follow_flow_to_first_marine_cell():
-    import numpy as np
-
-    from protected_area_watersheds.hydrology import OUTLET
-    from protected_area_watersheds.marine import UNASSIGNED, _label_paths
-
-    # one row flowing east (direction 0): land, land, coastal water (label 3), exit
-    dirs = np.array([0, 0, 0, OUTLET], dtype=np.uint8)
-    out = np.array([0, 0, 3, UNASSIGNED], dtype=np.uint16)
-    _label_paths(dirs, out, 1, 4, np.empty(4, dtype=np.int32))
-    assert out.tolist() == [3, 3, 3, UNASSIGNED]
+    Inlet 1 (rows 10-12, cols 5-14) receives river A from the west at its head and
+    the land north and south of it along its length. Inlet 2 (rows 22-23, cols 10-14)
+    receives the land around it. Returns (dirs, zone) as flat arrays.
+    """
+    n = 30
+    dirs = np.full((n, n), 2, np.uint8)  # south
+    dirs[13:22, :] = 6  # north, towards inlet 1
+    dirs[24:, :] = 6  # north, towards inlet 2
+    dirs[10:13, :5] = 0  # river A: east into the head of inlet 1
+    dirs[22:24, :10] = 0  # east into the head of inlet 2
+    dirs[:, 14] = h.OUTLET  # coast
+    dirs[:, 15:] = h.NODATA  # sea beyond the DEM
+    zone = np.zeros((n, n), np.uint8)
+    zone[10:13, 5:15] = 1
+    zone[22:24, 10:15] = 1
+    dirs[zone == 1] = 0  # flat water inside the DEM
+    return n, dirs.ravel(), zone.ravel()
 
 
-def test_nearest_fill_does_not_cross_land():
-    import numpy as np
+def _plume_trace(route, water, n, site, reach):
+    from protected_area_watersheds.plume import near_water
 
-    from protected_area_watersheds.marine import _nearest_fill
-
-    # two seas separated by a land column; only the left sea has a unit
-    lab = np.zeros((3, 5), dtype=np.int32)
-    lab[1, 0] = 7
-    land = np.zeros((3, 5), dtype=np.bool_)
-    land[:, 2] = True
-    out = _nearest_fill(lab, land)
-    assert (out[:, :2] == 7).all()
-    assert (out[:, 2:] == 0).all()
+    dist = np.zeros(n * n, np.int32)
+    queue = np.empty(n * n, np.int32)
+    site = np.asarray(site, np.int64)
+    near = near_water(site, water, n, n, reach, dist, queue)
+    assert not dist.any(), "work buffer must be reset"
+    seeds = np.union1d(site, near)
+    return _upstream(route.reshape(n, n), seeds)
 
 
-def test_via_sea_flags_land_added_by_estuary_rule(tmp_path):
+def test_plume_follows_rivers_seaward_only():
+    from protected_area_watersheds import plume
+
+    n, dirs, zone = _two_inlets()
+    water, d = plume.seaward_grid(dirs, np.zeros(n * n, np.uint8), zone, n, n, 50.0,
+                                  plume_m=100.0, near_m=50.0)
+    route = plume.seaward_directions(dirs, water, d, n, n)
+    _, unreleased = h.flow_accumulation(route, n, n)
+    assert unreleased == 0
+    # water in inlet 1 flows down it, towards the sea
+    assert d[11 * n + 6] > d[11 * n + 12] > 0
+
+    def cells(rows, cols):
+        return [r * n + c for r in rows for c in cols]
+
+    river_a = set(cells(range(10, 13), range(5)))
+    north_lower = set(cells(range(10), range(11, 14)))  # drains into inlet 1 near its mouth
+    head = cells(range(10, 13), range(5, 7))
+    up_head = _plume_trace(route, water, n, head, 5)
+    assert river_a <= up_head
+    assert not (north_lower & up_head)  # enters downstream of the site
+    mouth = cells(range(10, 13), range(13, 15))
+    up_mouth = _plume_trace(route, water, n, mouth, 5)
+    assert river_a | north_lower <= up_mouth
+    # inlet 2 does not receive inlet 1's rivers, which pass it only out at sea
+    up_inlet2 = _plume_trace(route, water, n, cells(range(22, 24), range(10, 15)), 5)
+    assert not (river_a & up_inlet2)
+    assert set(cells(range(24, 30), range(10, 14))) <= up_inlet2
+
+
+def test_via_sea_flags_land_reaching_site_through_water(tmp_path):
+    from protected_area_watersheds import plume
     from protected_area_watersheds import watersheds as w
 
-    # Coast as in test_upstream_does_not_cross_open_sea: a river reaches the sea
-    # at row 5, and a cliff site sits on the coast at row 15.
-    n = 21
-    r, c = np.mgrid[0:n, 0:n].astype(np.float32)
-    z = (10 - c) * 2 + np.abs(r - 5) * 0.5
-    z[:, 10:] = -1.0
-    z[:, -1] = np.nan
-    z = z.astype(np.float32)
-    dirs = h.condition_and_route(z.copy(), 50.0).ravel()
-    acc, _ = h.flow_accumulation(dirs, n, n)
-    sea = h.open_sea_mask(z.ravel(), n, n, 10).astype(np.uint8)
+    n, dirs, zone = _two_inlets()
+    water, d = plume.seaward_grid(dirs, np.zeros(n * n, np.uint8), zone, n, n, 50.0,
+                                  plume_m=100.0, near_m=50.0)
+    arrays = {"d8": dirs, "acc": h.flow_accumulation(dirs, n, n)[0],
+              "sea": np.zeros(n * n, np.uint8), "water": water, "wb": zone.astype(np.int16),
+              "wet": water,
+              "route": plume.seaward_directions(dirs, water, d, n, n)}
     grids = {}
-    for k, a in {"d8": dirs, "acc": acc, "sea": sea, "offshore": np.zeros(n * n, np.uint8)}.items():
+    for k, a in arrays.items():
         grids[k] = tmp_path / f"{k}.npy"
         np.save(grids[k], a)
     grid = Grid(0, 0, n * 50.0, n * 50.0, 50.0)
@@ -249,11 +254,356 @@ def test_via_sea_flags_land_added_by_estuary_rule(tmp_path):
     def cell_box(r0, r1, c0, c1):
         return box(c0 * 50 + 1, grid.ymax - r1 * 50 + 1, c1 * 50 - 1, grid.ymax - r0 * 50 - 1)
 
-    site = shapely.to_wkb(cell_box(15, 16, 9, 10))
-    estuary = shapely.to_wkb(cell_box(3, 8, 10, 12))
-    w._init_worker(grids, grid, 0.0, estuaries=[estuary])
-    alone = w.delineate(("k", "c", "n", site, (), ()))
-    with_est = w.delineate(("k", "c", "n", site, (0,), ()))
-    assert not alone["via_sea"]
-    assert with_est["via_sea"]
-    assert with_est["watershed_cells"] > alone["watershed_cells"]
+    w._init_worker(grids, grid, 0.0, reach_m=50.0)
+    land_site = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(5, 7, 2, 4))))
+    mouth = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(10, 13, 13, 15))))
+    assert not land_site["via_sea"] and land_site["water_bodies"] == ()
+    assert mouth["via_sea"] and mouth["water_bodies"] == (1,)
+    assert mouth["watershed_cells"] > 100
+
+
+def test_lidar_esri_directions_and_window_edges():
+    from protected_area_watersheds.lidar import window_directions
+
+    # ESRI D8: 1 E, 2 SE, 4 S, 8 SW, 16 W, 32 NW, 64 N, 128 NE; 0 = no data
+    raw = np.array([[64, 1, 4], [16, 0, 1], [8, 4, 2]], np.uint8)
+    d = window_directions(raw)
+    assert d[1, 1] == h.NODATA
+    assert d[0, 0] == h.OUTLET  # north, off the window
+    assert d[0, 1] == 0  # east, stays inside
+    assert d[1, 2] == h.OUTLET and d[2, 2] == h.OUTLET and d[2, 0] == h.OUTLET
+    assert d[0, 2] == 2  # south
+    assert d[1, 0] == h.OUTLET  # west, off the window
+
+
+def _signatures(dirs, bits):
+    from protected_area_watersheds.lidar_bands import label_paths
+
+    nr, nc = dirs.shape
+    n = dirs.size
+    out = np.zeros(n, np.uint64)
+    label_paths(dirs.ravel(), nr, nc, np.ones(n, np.uint8), np.zeros(n, np.uint64),
+                bits.ravel(), out, np.zeros(n, np.uint8), np.empty(n, np.int32))
+    return out
+
+
+def test_band_refinement_reproduces_full_fine_labelling():
+    from protected_area_watersheds.lidar_bands import refine
+
+    f = 10  # fine cells per coarse cell
+    rng = np.random.default_rng(1)
+    nf = 200
+    r, c = np.mgrid[0:nf, 0:nf].astype(np.float32)
+    z = (nf - r) * 0.2 + 3 * np.abs(np.sin(c / 31.0)) * 10 + rng.random((nf, nf)) * 2
+    z = z.astype(np.float32)
+    fine = h.condition_and_route(z.copy(), 1.0)
+    coarse_z = z.reshape(nf // f, f, nf // f, f).mean(axis=(1, 3)).astype(np.float32)
+    coarse = h.condition_and_route(coarse_z.copy(), 10.0)
+    # three "sites" (bits 1, 2, 4), one nested in another
+    sites = [(150, 170, 20, 60), (150, 170, 100, 160), (155, 165, 110, 130)]
+    bits = np.zeros((nf, nf), np.uint64)
+    for k, (r0, r1, c0, c1) in enumerate(sites):
+        bits[r0:r1, c0:c1] |= np.uint64(1 << k)
+    cbits = bits[f // 2::f, f // 2::f].copy()  # coarse cell centres
+    s50 = _signatures(coarse, cbits).reshape(coarse.shape)
+    base = (np.repeat(np.repeat(s50, f, 0), f, 1) | bits).ravel()
+    ref = _signatures(fine, bits)
+    # band: fine cells in coarse cells within 1 coarse cell of a signature change
+    edge = np.zeros(s50.shape, bool)
+    for dr, dc in [(0, 1), (1, 0), (1, 1), (1, -1)]:
+        a = s50[max(dr, 0):, max(dc, 0):s50.shape[1] + min(dc, 0)]
+        b = s50[:s50.shape[0] - dr, max(-dc, 0):s50.shape[1] - max(dc, 0)]
+        d = a != b
+        edge[max(dr, 0):, max(dc, 0):s50.shape[1] + min(dc, 0)] |= d
+        edge[:s50.shape[0] - dr, max(-dc, 0):s50.shape[1] - max(dc, 0)] |= d
+    band = edge.copy()
+    band[1:] |= edge[:-1]; band[:-1] |= edge[1:]
+    band[:, 1:] |= band[:, :-1].copy(); band[:, :-1] |= band[:, 1:].copy()
+    active = np.repeat(np.repeat(band, f, 0), f, 1).astype(np.uint8).ravel()
+    assert 0 < active.mean() < 0.9
+    labels, seen, rounds, expanded = refine(fine.ravel(), nf, nf, active, base, bits.ravel())
+    assert (base != ref).any()  # the coarse model alone is wrong somewhere
+    assert (labels == ref).all()
+    assert seen.mean() < 1.0
+
+
+def test_dtm_enclosed_nodata_filled_edge_nodata_kept():
+    from protected_area_watersheds.lidar_dtm import fill_enclosed_nodata
+
+    z = np.full((10, 10), 5.0, np.float32)
+    z[4:6, 4:6] = np.nan  # enclosed hole (e.g. a lake without returns)
+    z[4, 3] = 2.0  # lowest rim cell
+    z[:, 0] = np.nan  # no-data along the edge (sea)
+    n = fill_enclosed_nodata(z.ravel(), 10, 10)
+    assert n == 4
+    assert np.all(z[4:6, 4:6] == 2.0)
+    assert np.isnan(z[:, 0]).all()
+
+
+def test_dtm_breaching_cuts_thin_embankment_instead_of_distant_spill():
+    from protected_area_watersheds.lidar_dtm import condition
+
+    # A hollow (5 m) closed by a thin 7 m embankment to the east, beyond which the
+    # ground is 4 m, and by a long 6 m sill to the west (the lower spill point).
+    z = np.full((21, 41), 9.0, np.float32)
+    z[8:13, 15:25] = 5.0  # hollow
+    z[8:13, 25] = 7.0  # embankment (one cell)
+    z[8:13, 26:41] = np.linspace(4.0, 3.0, 15)  # lower valley east, to the edge
+    z[10, 0:15] = 6.0  # long sill channel west to the edge
+    z[10, 0] = 1.0
+    dirs_fill, _ = condition(z.copy(), breach=False)
+    dirs_breach, stats = condition(z.copy(), breach=True, max_dist=10, max_depth=3.0)
+
+    def exit_col(dirs, r, c):  # follow the flow path from (r, c) to its outlet
+        while dirs[r, c] < 8:
+            d = dirs[r, c]
+            r, c = r + h.DROW[d], c + h.DCOL[d]
+        return c
+
+    assert exit_col(dirs_breach, 10, 20) == 40  # the hollow drains east through the embankment
+    assert exit_col(dirs_fill, 10, 20) == 0  # filling alone sends it west over the sill
+    assert stats["breached"] == 1
+
+
+def test_dtm_open_sea_mask_stops_at_sea_wall():
+    from protected_area_watersheds.lidar_dtm import mask_open_sea
+
+    z = np.full((10, 12), 10.0, np.float32)
+    z[:, :4] = 1.0  # intertidal sand against the west edge
+    z[:, 4] = 8.0  # sea wall
+    z[3:7, 5:9] = 2.0  # reclaimed moss behind the wall, below high water
+    n = mask_open_sea(z.ravel(), 10, 12, np.float32(4.0))
+    assert n == 40
+    assert np.isnan(z[:, :4]).all() and (z[3:7, 5:9] == 2.0).all()
+
+
+def test_culvert_burning_opens_embankment():
+    import shapely
+    from rasterio.transform import from_origin
+
+    from protected_area_watersheds.culverts import burn_culverts
+
+    # valley floor at 10 m with a 4 m embankment across it (rows 18-22)
+    z = np.full((40, 40), 10.0, np.float32)
+    z[18:23, :] = 14.0
+    tr = from_origin(0, 40, 1, 1)
+    line = shapely.LineString([(20.5, 40 - 16.5), (20.5, 40 - 24.5)])
+    zl = z.copy()
+    assert burn_culverts(zl, tr, lines=[line]) > 0
+    assert (zl[18:23, 20] == 10.0).all() and (zl[18:23, 5] == 14.0).all()
+    zp = z.copy()
+    assert burn_culverts(zp, tr, points=[shapely.Point(20.5, 40 - 20.5)], radius=5) > 0
+    assert (zp[18:23, 20] == 10.0).all() and (zp[18:23, 5] == 14.0).all()
+
+
+def test_refine_tile_ids_and_helpers():
+    from protected_area_watersheds.refine import (
+        dilate,
+        fill_from_nearest,
+        tile_key,
+        tile_origin,
+    )
+
+    assert tile_origin("SD4570") == (345000, 470000)
+    assert tile_origin("TQ3080") == (530000, 180000)
+    assert tile_origin("SV9010") == (90000, 10000)
+    assert tile_key(*tile_origin("NZ2560")) == (85, 112)
+    m = np.zeros((7, 7), bool)
+    m[3, 3] = True
+    assert dilate(m, 2).sum() == 25
+    v = np.zeros((5, 5), np.uint64)
+    known = np.zeros((5, 5), bool)
+    v[0, 0], known[0, 0] = 3, True
+    v[4, 4], known[4, 4] = 5, True
+    f = fill_from_nearest(v, known)
+    assert f[1, 1] == 3 and f[3, 3] == 5 and f[0, 0] == 3
+
+
+def test_refine_seed_rule_keeps_rivers_the_50m_model_counts():
+    import shapely
+
+    from protected_area_watersheds.refine import WIN, F, _site_seeds, components
+
+    lab, n = components(np.array([[1, 0, 0], [0, 1, 0], [0, 0, 0], [1, 1, 0]], bool))
+    assert n == 2 and lab[0, 0] == lab[1, 1] != lab[3, 0]
+
+    size = WIN * F  # a whole window, 1 m cells
+    bbox = (0, 0, size, size)
+    site = shapely.box(2000, 2000, 2100, 2100)
+    rivers = np.zeros((size, size), bool)
+    rivers[size - 2050, 2000:2100] = True  # river through the middle
+    rivers[size - 2097, 2000:2100] = True  # river 3 m inside the northern edge
+    none50 = np.zeros((WIN, WIN), bool)
+    all50 = np.ones((WIN, WIN), bool)
+    edge_cell = (size - 2097) * size + 2050
+    mid_cell = (size - 2050) * size + 2050
+    s_none = set(_site_seeds(site, bbox, rivers, none50).tolist())
+    s_all = set(_site_seeds(site, bbox, rivers, all50).tolist())
+    # a river through the site always seeds it
+    assert mid_cell in s_none and mid_cell in s_all
+    # an edge-only river seeds it only where the 50 m model says the land drains there
+    assert edge_cell not in s_none and edge_cell in s_all
+
+
+def test_refine_seed_rule_ignores_small_watershed_blob():
+    """A tiny site's 50 m watershed covers the ground right next to it, so that
+    alone must not make a river clipping its edge count."""
+    import shapely
+
+    from protected_area_watersheds.refine import WIN, F, _site_seeds, dilate
+
+    size = WIN * F
+    bbox = (0, 0, size, size)
+    site = shapely.box(2000, 2000, 2100, 2100)
+    rivers = np.zeros((size, size), bool)
+    rivers[size - 2097, 1000:3000] = True  # brook along the northern edge, 2 km long
+    edge_cell = (size - 2097) * size + 2050
+    blob = np.zeros((WIN, WIN), bool)
+    blob[WIN - 2100 // F:WIN - 2000 // F, 2000 // F:2100 // F] = True
+    blob = dilate(blob, 2)  # the site plus 100 m around it
+    upstream = blob.copy()
+    upstream[WIN - 2100 // F:WIN - 2050 // F, 1000 // F:2100 // F] = True  # brook west of it too
+    assert edge_cell not in set(_site_seeds(site, bbox, rivers, blob).tolist())
+    assert edge_cell in set(_site_seeds(site, bbox, rivers, upstream).tolist())
+
+
+def test_stitch_next_mask_breaks_cycles():
+    from protected_area_watersheds.refine import _next_mask
+
+    a = np.packbits(np.array([1, 0, 0, 0, 0, 0, 0, 0], bool))
+    b = np.packbits(np.array([0, 1, 0, 0, 0, 0, 0, 0], bool))
+    assert _next_mask(a, a, []) is None  # unchanged
+    assert _next_mask(b, a, [a]) is b  # first change is taken as is
+    # back to a mask already used: a cycle, so take the union of all seen
+    u = _next_mask(a, b, [a, b])
+    assert np.array_equal(u, a | b)
+    assert _next_mask(a, u, [a, b, u]) is None  # the union absorbs further flips
+
+
+def test_seam_length_counts_only_tile_edges_off_the_50m_boundary():
+    import shapely
+
+    from protected_area_watersheds.refine import TILE, _seam_length
+
+    p50 = shapely.box(0, 0, 2 * TILE, TILE)
+    # the 1 m answer stops at the edge between tiles (0, 0) and (1, 0): a seam of one tile height
+    g = shapely.box(0, 0, TILE, TILE)
+    assert abs(_seam_length(g, p50, {(0, 0), (1, 0)}) - TILE) < 1
+    assert _seam_length(p50, p50, {(0, 0), (1, 0)}) == 0
+
+
+def test_exact_windows_join_to_the_whole_grid_answer():
+    """Two windows labelled separately and joined through their exits match one labelling
+    of the whole grid, including a site whose catchment crosses the window edge."""
+    import numpy as np
+
+    from protected_area_watersheds.hydrology import DCOL, DROW
+    from protected_area_watersheds.lidar_bands import label_paths, label_paths_core
+
+    rng = np.random.default_rng(3)
+    nr, nc = 30, 60
+    z = rng.random((nr, nc)) + np.linspace(60, 0, nc)[None, :] + np.abs(np.arange(nr) - 15)[:, None] * 0.5
+    dirs = np.full(nr * nc, 8, np.uint8)
+    for r in range(nr):
+        for c in range(nc):
+            best, bd = z[r, c], 8
+            for d in range(8):
+                rr, cc = r + DROW[d], c + DCOL[d]
+                if 0 <= rr < nr and 0 <= cc < nc and z[rr, cc] < best:
+                    best, bd = z[rr, cc], d
+            dirs[r * nc + c] = bd
+    bits = np.zeros(nr * nc, np.uint64)
+    bits[np.arange(nr) * nc + 45] = 1  # a site across the right window, fed from the left one
+    bits[rng.random(nr * nc) < 0.02] |= 2
+    act, base = np.ones(nr * nc, np.uint8), np.zeros(nr * nc, np.uint64)
+    full = np.zeros(nr * nc, np.uint64)
+    label_paths(dirs, nr, nc, act, base, bits, full, np.zeros(nr * nc, np.uint8), np.empty(nr * nc, np.int32))
+    out, ex = np.zeros(nr * nc, np.uint64), np.full(nr * nc, -1, np.int64)
+    done, st = np.zeros(nr * nc, np.uint8), np.empty(nr * nc, np.int32)
+    for c0, c1 in ((0, 30), (30, 60)):
+        label_paths_core(dirs, nr, nc, act, base, bits, 0, nr, c0, c1, out, ex, done, st)
+
+    def sig(i):
+        lab = np.uint64(0)
+        while True:
+            lab |= out[i]
+            if ex[i] < 0:
+                return lab
+            i = int(ex[i])
+
+    joined = np.array([sig(i) for i in range(nr * nc)], np.uint64)
+    assert (ex >= 0).any() and (joined == full).all()
+    assert (full.reshape(nr, nc)[:, :30] & 1).sum() > 0
+
+
+def test_member_codes_follows_rings_across_windows():
+    from protected_area_watersheds import refine as R
+
+    T, XB = R.TILE, R.XBITS
+    n = 4 * T
+    y = T - 1 - 10
+    e_in = (T << XB) | y  # first cell of window (1,0), on its left column, row 10
+    e_far = ((2 * T) << XB) | y  # a cell in a window outside the join
+    out0, ex0 = np.zeros(n, np.uint64), np.full(n, -1, np.int64)
+    out1, ex1 = np.zeros(n, np.uint64), np.full(n, -1, np.int64)
+    rings = {((0, 0), 7): (out0, ex0, 0), ((1, 0), 7): (out1, ex1, 0)}
+    codes = np.array([e_in, e_far])
+    def outside(i, x, yy):
+        return np.asarray(x) >= 2 * T
+    out1[int(R._ring_pos(10, 0))] = 1  # in window (1,0) that cell reaches the site
+    assert R.member_codes(7, codes, rings, outside).tolist() == [True, True]
+    out1[int(R._ring_pos(10, 0))] = 0
+    assert R.member_codes(7, codes, rings, outside).tolist() == [False, True]
+    # the path goes on into window (2,0), outside the join: base membership there
+    ex1[int(R._ring_pos(10, 0))] = e_far
+    assert R.member_codes(7, codes, rings, outside).tolist() == [True, True]
+
+
+def test_gridref_bounds():
+    from protected_area_watersheds.dtm_sources import gridref_bounds
+
+    assert gridref_bounds("NT20") == (320000, 600000, 330000, 610000)
+    assert gridref_bounds("NT20NE") == (325000, 605000, 330000, 610000)
+    assert gridref_bounds("NT2004") == (320000, 604000, 321000, 605000)
+    assert gridref_bounds("SH2281") == (222000, 381000, 223000, 382000)
+
+
+def test_read_dtm_fills_gaps_in_priority_order(tmp_path):
+    import rasterio
+    from rasterio.transform import from_origin
+
+    from protected_area_watersheds.refine import read_dtm
+
+    def write(path, arr, res):
+        with rasterio.open(path, "w", driver="GTiff", height=arr.shape[0], width=arr.shape[1], count=1,
+                           dtype="float32", crs="EPSG:27700", nodata=-9999,
+                           transform=from_origin(1000, 1010, res, res)) as dst:
+            dst.write(arr.astype("float32"), 1)
+
+    first = np.full((10, 10), 5.0)
+    first[:, 5:] = -9999  # gap in the east half
+    write(tmp_path / "a.tif", first, 1.0)
+    second = np.full((20, 20), 7.0)  # 50 cm, everywhere
+    second[:, 10:12] = 9.0  # the two 50 cm columns of 1 m column 5
+    write(tmp_path / "b.tif", second, 0.5)
+    z = read_dtm([tmp_path / "a.tif", tmp_path / "b.tif"], (1000, 1000, 1010, 1010))
+    assert (z[:, :5] == 5.0).all()  # the first source wins where it has data
+    assert np.allclose(z[:, 5], 9.0) and np.allclose(z[:, 6:], 7.0)
+
+
+def test_gap_ends_take_coarse_membership():
+    """A 1 m path stopping against a hole in the DTM takes the 50 m answer; one stopping
+    against the sea does not."""
+    from protected_area_watersheds.refine import _gap_ends
+
+    n = 6
+    dirs = np.zeros((n, n), np.uint8)
+    valid = np.ones((n, n), bool)
+    nocov = np.zeros((n, n), bool)
+    valid[2, 0] = False  # sea (not a coverage gap)
+    valid[2, 5] = nocov[2, 5] = False, True  # survey gap
+    dirs[~valid] = 255
+    dirs[2, 1] = dirs[2, 4] = 8  # cells draining off the data
+    ends = _gap_ends(dirs.reshape(-1), valid.reshape(-1), nocov.reshape(-1), n).reshape(n, n)
+    assert ends[2, 4] and not ends[2, 1]
+    assert ends.sum() == 1

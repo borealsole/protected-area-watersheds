@@ -1,20 +1,10 @@
-"""Estuaries: sites that cover part of an estuary receive its whole catchment.
-
-The D8 model sends the water of a river into its estuary and then along one
-arbitrary path across the tidal flats and open water to the sea.  A site
-that covers only part of the estuary (a stretch of saltmarsh, one shore, the
-mouth) may not lie on that path, so tracing upstream from the site misses
-rivers whose water nevertheless mixes through the estuary and reaches it by
-tides.  Where a site covers part of an estuary, the cells of the whole
-estuary are therefore added to the site's seeds, so the watershed includes
-every catchment draining into that estuary.
+"""Estuaries: the WFD transitional water bodies, used by the plume rule (see plume.py).
 
 Estuaries are the Water Framework Directive transitional water bodies
 (estuaries and tidal rivers) of the Environment Agency (England) and Natural
 Resources Wales (for cross-border and Welsh estuaries such as the Dee and the
-Severn), excluding saline lagoons, which are not estuaries.  Rivers that only
-meet a site at a non-tidal confluence (for example the Trent below the River
-Mease) are unaffected.
+Severn), excluding saline lagoons, which are not estuaries.  River water is
+followed down them to the sea.
 """
 
 from __future__ import annotations
@@ -24,7 +14,6 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import geopandas as gpd
-import numpy as np
 import pandas as pd
 import shapely
 
@@ -66,13 +55,6 @@ NRW_TRANSITIONAL = WfsLayer(
 
 ATTRIBUTIONS = (EA_ATTRIBUTION, NRW_ATTRIBUTION)
 
-# A site covers part of an estuary if their overlap, after a morphological
-# opening by OPEN_M (half a DEM cell), still has at least ``min_ha``.  The
-# opening removes the thin slivers left where a site boundary and an
-# estuary boundary trace the same shoreline or tidal limit slightly
-# differently; real coverage is at least a cell wide.
-OPEN_M = 25.0
-MIN_HA = 1.0
 
 
 def download_estuaries(dest_dir: Path) -> dict[str, Path]:
@@ -129,27 +111,3 @@ def load_estuaries(files: dict[str, Path]) -> gpd.GeoDataFrame:
     out["name"] = [str(n).strip().title() for n in out["name"]]
     out["geometry"] = shapely.make_valid(out.geometry.values)
     return out.sort_values("wb_id").reset_index(drop=True)
-
-
-def covered_estuaries(sites: gpd.GeoSeries, estuaries: gpd.GeoDataFrame,
-                      min_ha: float = MIN_HA, open_m: float = OPEN_M) -> list[list[int]]:
-    """For each site geometry, the row positions of the estuaries it covers part of."""
-    out: list[list[int]] = [[] for _ in range(len(sites))]
-    site_geoms = np.asarray(sites.values)
-    est_geoms = np.asarray(estuaries.geometry.values)
-    si, ei = estuaries.sindex.query(site_geoms, predicate="intersects")
-    for s, e in zip(si, ei):
-        # clipping to the site's bounding box first is much faster for long
-        # coastal water bodies and gives the same intersection
-        ov = shapely.intersection(
-            site_geoms[s], shapely.clip_by_rect(est_geoms[e], *shapely.bounds(site_geoms[s])))
-        if ov.is_empty or ov.area < min_ha * 1e4:
-            continue
-        opened = shapely.buffer(shapely.buffer(ov, -open_m, quad_segs=4), open_m, quad_segs=4)
-        if opened.area >= min_ha * 1e4:
-            out[s].append(int(e))
-    return [sorted(v) for v in out]
-
-
-def as_wkb(estuaries: gpd.GeoDataFrame) -> list[bytes]:
-    return list(shapely.to_wkb(np.asarray(estuaries.geometry.values)))
