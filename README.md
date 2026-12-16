@@ -3,9 +3,10 @@
 Watersheds (upslope contributing areas) for **every Special Protection Area (SPA), Special
 Area of Conservation (SAC), Ramsar site and Site of Special Scientific Interest (SSSI) in
 England**, derived from the Ordnance Survey **Terrain 50** digital terrain model, with every
-watershed boundary in England redrawn at **1 m** from the Environment Agency's **LIDAR
-Composite DTM** (method, step 9), except 98 watersheds (mostly estuary and coastal sites'
-basins) that keep a 50 m boundary.
+watershed boundary redrawn at **1 m** (method, step 9) from the Environment Agency's **LIDAR
+Composite DTM** in England (gaps filled from newer EA LIDAR), the **Welsh Government LiDAR
+DTM** in Wales and the **Scottish Public Sector LiDAR DTM** in Scotland, except 103
+watersheds (mostly estuary, coastal and offshore sites' basins) that keep a 50 m boundary.
 
 Each watershed is the land that drains, by overland flow, into **any part of the protected
 area polygon**, not only into one outlet point. It is unioned with the site polygon itself.
@@ -47,7 +48,7 @@ and offers them zipped (about a quarter of the size); to make them locally, run
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
 | `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
-| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 89 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 9 that lie outside the LIDAR coverage or are the site itself |
+| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 97 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 6 that lie outside the LIDAR coverage or are the site itself |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
 For SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
@@ -125,18 +126,25 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
    does not receive the Trent. 579 sites receive water through an estuary or coastal water
    body; the `estuaries` and `coastal_waters` columns list them.
 9. **1 m boundaries.** Steps 1–8 give every watershed at 50 m. Its boundary is then
-   redrawn at 1 m from the Environment Agency's
-   [LIDAR Composite DTM 2022](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc),
-   while interiors, the routes through estuaries and the sea and the links between distant areas stay
+   redrawn at 1 m from a mosaic of open (OGL) LIDAR DTMs: the Environment Agency's
+   [LIDAR Composite DTM 2022](https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc)
+   in England, with its gaps filled from the EA's National LIDAR Programme DTM and 1 m
+   survey DTMs from 2016 on; the
+   [Welsh Government LiDAR DTM 2020–2023](https://datamap.gov.wales/layers/geonode:welsh_government_lidar_tile_catalogue_2020_2023)
+   in Wales; and the [Scottish Public Sector LiDAR DTM](https://remotesensingdata.gov.scot/)
+   (50 cm tiles averaged to 1 m) in Scotland. Each tile is read from those sources in that
+   order, a later one filling only cells the earlier ones leave empty
+   ([`dtm_sources.py`](src/protected_area_watersheds/dtm_sources.py)). Interiors, the routes through estuaries and the sea and the links between distant areas stay
    at 50 m ([`refine.py`](src/protected_area_watersheds/refine.py)):
    * **Windows.** England is split into the 5 km tiles of the DTM. A tile is processed only
      if some 50 m watershed is partly inside and partly outside it: 4,953 tiles, nearly all
      of England's land. Each is processed with a 500 m margin (a 6 × 6 km window, 36
      million cells).
    * **Hydrological conditioning.** In each window, culverts and bridges are opened through
-     road and rail embankments: OpenStreetMap culvert lines (121,416 in England) and
-     watercourses under OpenStreetMap bridges (74,688 pieces) are lowered to the lower of
-     their ends, and EA River Obstacles culverts (27,697 points) are lowered across 15 m.
+     road and rail embankments: OpenStreetMap culvert lines (121,416 in England, and
+     4,246 more across the Scottish border area) and watercourses under OpenStreetMap
+     bridges (74,688 and 3,194 pieces) are lowered to the lower of their ends, and EA River
+     Obstacles culverts (27,697 points; none in Scotland) are lowered across 15 m.
      OS Open Rivers watercourses (canals excluded) are burned 5 m in. Depressions are then
      breached and filled, and flats are routed by Priority-Flood, as in step 3. Cells at or
      below 4 m on 50 m sea cells are treated as sea.
@@ -153,8 +161,8 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      labelling of the window cell for cell.
    * **Assembly.** Within each tile's 5 km core, a site's watershed is replaced by its 1 m
      cells; outside the cores it keeps the 50 m geometry. The result is unioned with the
-     site polygon and simplified with a 2 m tolerance. Land without LIDAR coverage (Wales,
-     Scotland, and a few gaps) keeps the 50 m boundary.
+     site polygon and simplified with a 2 m tolerance. Land without LIDAR coverage keeps the
+     50 m boundary.
    * **Stitching.** A tile's margin uses the 50 m answer, so where the 1 m divide moves the
      watershed across a tile edge, the neighbouring tile disagrees and the boundary shows a
      straight seam along the edge. Such tiles are reprocessed with their margins taken from
@@ -201,14 +209,32 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      161 estuary and coastal and 37 inland fallbacks with land (27 bases re-traced; 836
      windows, about 2 hours, then a 4.5-hour join) and a catch-up pass (44 windows) cut
      the fallbacks from 193 to 89.
-   * **Seam fallback.** 89 watersheds still have seams totalling more than 2 km, or more
+   * **Wales, Scotland and gaps.** The passes above used the EA Composite alone, so Welsh
+     and Scottish land and gaps in the Composite kept 50 m boundaries. A coverage pass
+     relabelled the 455 windows that had no Composite data, mostly in Wales and southern
+     Scotland, and 257 English windows where a refined boundary still ran straight along
+     50 m cells inside a tile (712 windows, 916 sites, 7.5 hours). Windows inside a
+     watershed's interior that had been skipped for lack of data were then added to the
+     tile index where the new sources cover them (`exact-index`, 180 windows), and catch-up
+     passes followed (282, 152, 94 and 67 windows).
+   * **Gap ends.** Priority-Flood drains every cell to the edge of the data, so a 1 m path
+     that runs into a hole in the survey stops there. Such a path takes the 50 m membership
+     of the cell where it stops (one stopping against the sea takes none). Before this rule,
+     those paths counted as leaving every catchment, which dropped whole valleys where
+     coverage is patchy, for example about 400 km² of the Teviot from the River Tweed. The
+     799 windows where that had removed land were relabelled (4.9 hours), and one catch-up
+     pass (22 windows) followed.
+   * **Seam fallback.** 97 watersheds still have seams totalling more than 2 km, or more
      than 250 m and 1% of their perimeter. They keep their (re-traced) 50 m geometry,
-     unioned with the site, and have `lidar_1m = False`. 82 of them are over 10 km² (67
-     over 1,000 km²), and 73 of those 82 are estuary and coastal sites whose basins meet
-     tidal water along many tile edges, such as the Severn Estuary, Liverpool Bay and the
-     Greater Wash. In the other watersheds, seams remain in 196, mostly short: 371
-     pieces, median 50 m, 99% under 1.2 km, 48 km in all, and under 0.4% of the
-     perimeter in 90% of these watersheds.
+     unioned with the site, and have `lidar_1m = False`. 95 of all 103 watersheds without
+     1 m boundaries are over 10 km² (64 over 1,000 km²); most are the basins of estuary,
+     coastal and offshore sites, whose boundaries meet tidal water along many tile edges,
+     such as Liverpool Bay, the Greater Wash, the Solway Firth and the Broads. Others are
+     inland sites where the 1 m and 50 m divides disagree by much more than the seams,
+     such as the Somerset Levels moors (Westhay Heath, Moorlinch, North Moor). In the
+     refined watersheds, seams remain in 224, mostly short: 416 pieces, median 50 m, 99%
+     under 0.9 km, 51 km in all, and under 0.4% of the perimeter in 90% of these
+     watersheds.
 
 ### Validation
 
@@ -250,7 +276,9 @@ over 283–2,135 windows each, about 29 hours, plus about 45 minutes per pass to
 and find the seams. Every pass downloads its tiles again (only 400 are cached), so the
 whole run fetched about 24,000 DTM tiles, and the reseat pass about 3,500 more. The exact
 joins took 16.5 hours over three passes (about 7,300 tile downloads) plus about 8 hours of
-joining, most of it the first join. The final assembly takes about 15 minutes.
+joining, most of it the first join. The Wales, Scotland and gap passes took about 22
+hours of labelling (about 8,300 tile downloads) and about 20 hours of joining. The final
+assembly takes about 15 minutes.
 
 ## Web map
 
@@ -337,6 +365,20 @@ python -m protected_area_watersheds.refine exact-run --workdir work --outdir out
 python -m protected_area_watersheds.refine exact-join --workdir work --outdir outputs --workers 2 --latest
 ```
 
+The coverage pass plans the windows without EA Composite data and those with straight
+50 m edges inside a tile (`exact-coverage`; it fetches the Welsh, Scottish and EA tile
+catalogues into `work/dtm_sources`), and `exact-index` adds interior windows that the new
+sources cover; each is followed by `exact-run`, `exact-join --latest`, catch-up rounds and
+`assemble` as above:
+
+```bash
+python -m protected_area_watersheds.refine exact-coverage --workdir work --outdir outputs
+python -m protected_area_watersheds.refine exact-index --workdir work --outdir outputs
+```
+
+Labellings made before the gap-end rule (step 9) were relabelled from a one-off scan for
+paths that had stopped at survey gaps; a run from scratch applies the rule throughout.
+
 `run` keeps a copy of the 50 m layers in `work/refine/base50`, downloads the DTM tiles one
 at a time (`--pause` seconds apart; at most `--max-cached` kept on disk, each deleted once
 its windows are done) and writes each window's result to `work/refine/pieces`. It is
@@ -346,7 +388,11 @@ watersheds and plans the next pass, which the second `stitch` runs; both are res
 Planning a pass holds every assembled watershed in memory (about 8 GB). `assemble` then
 writes the refined layers to `--outdir`, applying the seam fallback. The refinement also
 reads culverts from the `overturemaps-us-west-2` S3 bucket (OpenStreetMap data in the
-Overture Maps release) and from `services3.arcgis.com` (River Obstacles).
+Overture Maps release) and from `services3.arcgis.com` (River Obstacles), and DTM tiles
+from `environment.data.gov.uk`, `dmwproductionblob.blob.core.windows.net` (DataMapWales)
+and the `srsp-open-data` S3 bucket (Scottish Remote Sensing Portal). A tile that cannot be
+read (one EA National LIDAR Programme file, NY5590 of 2019, is damaged at source) is
+skipped, and its cells count as gaps.
 
 Tests: `pip install -e .[test] && pytest`.
 
@@ -382,8 +428,11 @@ Tests: `pip install -e .[test] && pytest`.
   `watershed_area_50m_km2` to see how much 1 m changed a site; large changes on flat land
   deserve a check. See [`docs/lidar_exploration.md`](docs/lidar_exploration.md) for the
   tests behind the method.
-* **Outside the LIDAR coverage** (Welsh and Scottish land draining into England, and a few
-  gaps in England) boundaries stay at 50 m, uncertain to about half a cell.
+* **Outside the LIDAR coverage** boundaries stay at 50 m, uncertain to about half a cell.
+  Coverage is near complete in England and Wales but patchy in the Scottish Borders and
+  Dumfriesshire: about a quarter of the River Tweed basin's boundary (142 of 603 km)
+  follows 50 m cells through survey gaps, and similar stretches remain in the Solway
+  basins.
 * **Riverside sites.** A site includes a river's upstream catchment only if the river's
   mapped channel (OS Open Rivers) runs inside the site polygon at 1 m (step 9, *Rebase*).
   Floodplain meadows and marshes beside a large river, but not containing its channel,
@@ -391,16 +440,16 @@ Tests: `pip install -e .[test] && pytest`.
   2.1 km²), while a small site that a river crosses receives the whole basin. A channel
   20 m outside a site and one 5 m inside are therefore treated very differently. Compare
   `watershed_area_km2` with `watershed_area_50m_km2` to find these sites.
-* **Seams.** 196 refined watersheds keep short straight seams along 5 km tile edges where
-  neighbouring tiles disagree (median 50 m; see step 9). 89 with longer seams keep a
+* **Seams.** 224 refined watersheds keep short straight seams along 5 km tile edges where
+  neighbouring tiles disagree (median 50 m; see step 9). 97 with longer seams keep a
   50 m boundary (`lidar_1m = False`), mostly the river basins of large estuary and
   coastal sites.
 
 ## Licence
 
 * **Code:** MIT, see [`LICENSE`](LICENSE).
-* **Data in `outputs/`:** derived from Natural England, Ordnance Survey, Environment Agency and
-  Natural Resources Wales data under the
+* **Data in `outputs/`:** derived from Natural England, Ordnance Survey, Environment Agency,
+  Natural Resources Wales, Welsh Government and Scottish Government data under the
   [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
   The 1 m boundaries also used culverts and bridges from OpenStreetMap
   ([ODbL v1.0](https://opendatacommons.org/licenses/odbl/1-0/)), read from the Overture Maps
@@ -414,12 +463,16 @@ Tests: `pip install -e .[test] && pytest`.
   > Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights
   > Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and
   > Database Right.
-    > Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+  > Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
+  > Contains Environment Agency information © Environment Agency and/or database right (National LIDAR Programme and LIDAR survey DTMs).
+  > Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.
+  > Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.
   > River Obstacles © Environment Agency copyright and/or database right 2021.
   > © OpenStreetMap contributors. © Overture Maps Foundation.
   > Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
 
   See [`outputs/LICENCE.md`](outputs/LICENCE.md) for the full source list. The watersheds are
   a modelled product: they are not an official boundary, and no endorsement by Natural
-  England, Ordnance Survey, the Environment Agency, Natural Resources Wales, the Rivers
+  England, Ordnance Survey, the Environment Agency, Natural Resources Wales, the Welsh
+  Government, the Scottish Government, the Rivers
   Trust, OpenStreetMap or the Overture Maps Foundation is implied.

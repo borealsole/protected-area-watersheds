@@ -471,7 +471,7 @@ For a full run:
    Produced Work and substantiality guidelines before publishing. River
    Obstacles needs only the OGL attribution above.
 
-## Full run for England
+## Full run for England, Wales and Scotland
 
 The full run used the OGL LIDAR Composite DTM with the band and shared-unit method,
 OpenStreetMap culverts and bridges, and River Obstacles culverts, as recommended above.
@@ -509,6 +509,32 @@ prototypes did not anticipate:
   shrank or grew at 1 m (for example Upper Wye Gorge SSSI 110 → 10 km², Witton Lime Beds
   SSSI 59 → 123 km²). That left 89 at 50 m, 67 of them over 1,000 km² and mostly large
   estuary basins, and 196 with short seams, median 50 m.
+* **Wales, Scotland and gaps.** Mapping the straight edges that remained showed about
+  7,300 km of boundary running along 50 m cells where there was no 1 m data (Welsh and
+  Scottish land, and gaps in the EA Composite) and about 1,900 km inside tiles. The Welsh
+  Government LiDAR DTM, the Scottish Public Sector LiDAR DTM and the EA's National LIDAR
+  Programme and survey DTMs now fill those, read in that order after the Composite. A
+  coverage pass (712 windows) and catch-up passes (282, 152, 94 and 67 windows, the last
+  two after adding 180 interior windows the new data covers) cut the no-data edges to
+  about 7 km.
+* **Gap ends.** That run first came out worse for the Tweed and Solway: their 1 m
+  watersheds were 8–9% smaller than at 50 m. Whole tiles of the Teviot valley were
+  missing because Priority-Flood drains each cell to the edge of the data, so a path
+  that reached a hole in the patchy Scottish survey stopped there and counted as leaving
+  every catchment. A path stopping at a survey gap now takes the 50 m answer of the cell
+  where it stops. A scan of all 34,303 site-window labellings found 799 windows where the
+  old rule had removed land (about 5,800 km² in all, largest in the Solway, Tweed and
+  Northumberland basins); relabelling them (4.9 hours) and one catch-up pass brought the
+  Tweed sites back to 1 m. Where the survey has holes, boundaries now follow the 50 m
+  cells through them: about a quarter of the Tweed basin's boundary.
+* **Final layers.** 4,446 of 4,549 watersheds have 1 m boundaries; 97 keep 50 m because
+  of long seams (95 of the 103 without 1 m are over 10 km², 64 over 1,000 km²) and 224
+  keep short seams, median 50 m, 51 km in all. Compared with the England-only run, the
+  Severn Estuary, Wye Valley, Solent & Dorset Coast and Tweed sites gained 1 m
+  boundaries, while 18 lost them, among them the Solway Firth SPA, the Taw-Torridge
+  sites and Somerset Levels moors, whose new 1 m answers still break along tile edges.
+  The wider coverage came at about 22 hours of labelling, 8,300 tile downloads and 20
+  hours of joining.
 * **Leighton Moss** comes out at 12.7 km², against 9.8 km² on the EA flow grid: the
   reedbed is pumped and sluiced, which neither the DTM nor the open culvert data describe.
   Hawes Water SSSI (10.3 km² against the EA grid's 10.4 km²) and the other test sites
