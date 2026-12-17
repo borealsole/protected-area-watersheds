@@ -637,3 +637,24 @@ def test_dense_urban_block_enclosed_by_the_watershed_is_added():
         assert R._fill_urban(g, p50).area == g.area
     finally:
         R._A.clear()
+
+
+def test_exits_into_band_windows_use_the_band_pieces(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from protected_area_watersheds.refine import TILE, _base_member
+
+    # Site 0's 50 m base covers the whole of windows (0, 0) and (1, 0); its 1 m band
+    # pieces in (1, 0) cover only the left half of that window, and (0, 0) has none.
+    p50 = [shapely.box(0, 0, 2 * TILE, TILE)]
+    piece = shapely.box(TILE, 0, TILE + TILE // 2, TILE)
+    pq.write_table(pa.table({"site": pa.array([0], pa.int32()), "wkb": pa.array([piece.wkb], pa.binary())}),
+                   tmp_path / "1_0.parquet")
+    member = _base_member(tmp_path, p50, latest={})
+    x = np.array([10, TILE + 10, 2 * TILE - 10])
+    y = np.array([10, 10, 10])
+    assert member(0, x, y).tolist() == [True, True, False]
+    # once the site has an exact labelling in (1, 0), its pieces there are not used
+    member = _base_member(tmp_path, p50, latest={((1, 0), 0): "f"})
+    assert member(0, x, y).tolist() == [True, True, True]

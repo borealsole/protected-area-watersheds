@@ -49,6 +49,7 @@ import time
 import zipfile
 from collections import deque
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+from functools import lru_cache
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -2127,16 +2128,30 @@ def _join_group(f: str):
     return (tx, ty), [pieces[b] for b in mine]
 
 
-def plan_relabel(workdir: Path, windows) -> int:
-    """Write an exact plan that relabels ``windows`` for every site with a labelling there,
-    each with the 50 m mask of its latest labelling (after a change to the window inputs,
-    such as the culverts or the gap rule).  Returns the plan's tag."""
+def plan_relabel(workdir: Path, windows, outdir: Path | None = None, band_only: bool = False) -> int:
+    """Write an exact plan that relabels ``windows`` (after a change to the window inputs,
+    such as the culverts or the gap rule) for every site with 1 m pieces there: a site
+    with an exact labelling there with the 50 m mask of its latest labelling, and (given
+    ``outdir``) a site refined there only by the band method with the mask of its current
+    base.  ``band_only`` plans only the latter.  Returns the plan's tag."""
     rdir = Path(workdir) / "refine"
     windows = set(windows)
     plans: dict = {}
     out: dict = {}
-    for (w, i), f in _exact_done(rdir).items():
-        if w not in windows:
+    done = _exact_done(rdir)
+    if outdir is not None:
+        p50 = base_layer(Path(workdir), base50_dir(Path(workdir), Path(outdir))).geometry.values
+        for w in sorted(windows):
+            f = rdir / "pieces" / f"{w[0]}_{w[1]}.parquet"
+            if not f.exists():
+                continue
+            for i in sorted(set(pq.read_table(f, columns=["site"]).column("site").to_pylist())):
+                if (w, i) not in done:
+                    e = out.setdefault(w, {"sites": [], "masks": []})
+                    e["sites"].append(int(i))
+                    e["masks"].append(_window_mask(w, p50[i]))
+    for (w, i), f in done.items():
+        if band_only or w not in windows:
             continue
         tag = int(f.stem.split("_")[2])
         if tag not in plans:
@@ -2157,7 +2172,7 @@ def plan_relabel(workdir: Path, windows) -> int:
 CULVERT_PLAN_M = 30.0
 
 
-def plan_culverts(workdir: Path, outdir: Path) -> int:
+def plan_culverts(workdir: Path, outdir: Path, band_only: bool = False) -> int:
     """Plan relabelling the windows where a culvert (a crossing culvert, or a mapped culvert
     or bridge, now burned deeper) lies within :data:`CULVERT_PLAN_M` of a refined
     watershed boundary in ``outdir``: where the culverts can move a divide."""
@@ -2178,7 +2193,46 @@ def plan_culverts(workdir: Path, outdir: Path) -> int:
             for ty in range(int(y0 // TILE), int(y1 // TILE) + 1):
                 windows.add((tx, ty))
     log.info("%d culverts and crossings near refined boundaries, in %d windows", int(hit.sum()), len(windows))
-    return plan_relabel(workdir, windows)
+    return plan_relabel(workdir, windows, outdir, band_only=band_only)
+
+
+def _base_member(pdir: Path, p50, latest: dict):
+    """``base_member(i, x, y)`` for :func:`member_codes`: whether 1 m cells ``(x, y)``
+    belong to site ``i`` where it has no exact labelling.  A window holding the site's
+    1 m pieces from the band method answers from them, any other from its 50 m base."""
+    prepared: dict = {}
+
+    @lru_cache(maxsize=64)
+    def band(key):
+        f = Path(pdir) / f"{key[0]}_{key[1]}.parquet"
+        if not f.exists():
+            return {}
+        t = pq.read_table(f).to_pydict()
+        got = {}
+        for s, w in zip(t["site"], t["wkb"]):
+            if (key, s) not in latest:
+                g = shapely.from_wkb(w)
+                shapely.prepare(g)
+                got[s] = g
+        return got
+
+    def base_member(i, x, y):
+        x, y = np.asarray(x), np.asarray(y)
+        res = np.zeros(x.size, bool)
+        wx, wy = x // TILE, y // TILE
+        wk = wx * 100000 + wy
+        for k in np.unique(wk):
+            sel = np.flatnonzero(wk == k)
+            g = band((int(wx[sel[0]]), int(wy[sel[0]]))).get(i)
+            if g is None:
+                g = prepared.get(i)
+                if g is None:
+                    g = prepared[i] = p50[i]
+                    shapely.prepare(g)
+            res[sel] = shapely.contains_xy(g, x[sel] + 0.5, y[sel] + 0.5)
+        return res
+
+    return base_member
 
 
 def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
@@ -2201,14 +2255,7 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
         if n % 500 == 0:
             log.info("join: read %d / %d labellings", n, len(files))
     log.info("join: %d labellings, %d site-windows", len(files), len(rings))
-    prepared: dict = {}
-
-    def base_member(i, x, y):
-        g = prepared.get(i)
-        if g is None:
-            g = prepared[i] = p50[i]
-            shapely.prepare(g)
-        return shapely.contains_xy(g, x + 0.5, y + 0.5)
+    base_member = _base_member(rdir / "pieces", p50, latest)
 
     _J.update(rings=rings, base=base_member, latest=latest, only=set(only) if only is not None else None)
     if only is not None:
