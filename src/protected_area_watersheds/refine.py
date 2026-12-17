@@ -38,6 +38,7 @@ kept.  Nothing here needs the private EA flow grid.
 from __future__ import annotations
 
 import gc
+import hashlib
 import json
 import logging
 import os
@@ -2214,14 +2215,28 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
         only = set(only)
         files = [f for f in files if any(i in only for i in np.load(f)["sites"])]
         log.info("join: rewriting %d sites from %d labellings", len(only), len(files))
-    new: dict = {}
+    # Each labelling's polygons are checkpointed, so a join cut short resumes where it stopped.
+    tag = hashlib.sha1(("\n".join(map(str, files)) + "|" + ",".join(map(str, sorted(only or ()))))
+                       .encode()).hexdigest()[:12]
+    cdir = rdir / "join_cache" / tag
+    cdir.mkdir(parents=True, exist_ok=True)
+    todo = [f for f in files if not (cdir / f"{f.name}.pkl").exists()]
+    if len(todo) < len(files):
+        log.info("join: %d of %d labellings already polygonised", len(files) - len(todo), len(files))
     with ProcessPoolExecutor(workers, mp_context=get_context("fork")) as ex:
-        for n, (key, pieces) in enumerate(ex.map(_join_group, [str(f) for f in files], chunksize=1), 1):
-            for i, wkb in pieces:
-                new.setdefault(key, {})[i] = wkb
+        for n, (f, res) in enumerate(zip(todo, ex.map(_join_group, [str(f) for f in todo], chunksize=1)), 1):
+            with open(cdir / f"{f.name}.tmp", "wb") as fh:
+                pickle.dump(res, fh)
+            os.replace(cdir / f"{f.name}.tmp", cdir / f"{f.name}.pkl")
             if n % 500 == 0:
-                log.info("join: polygonised %d / %d", n, len(files))
+                log.info("join: polygonised %d / %d", n, len(todo))
     _J.clear()
+    new: dict = {}
+    for f in files:
+        with open(cdir / f"{f.name}.pkl", "rb") as fh:
+            key, pieces = pickle.load(fh)
+        for i, wkb in pieces:
+            new.setdefault(key, {})[i] = wkb
     written = 0
     pdir = rdir / "pieces"
     for key, got in new.items():
@@ -2235,6 +2250,7 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
         pq.write_table(tbl, f.with_suffix(".part"), compression="zstd")
         os.replace(f.with_suffix(".part"), f)
     log.info("join: wrote %d site-windows in %d windows", written, len(new))
+    shutil.rmtree(cdir, ignore_errors=True)
     return written
 
 
