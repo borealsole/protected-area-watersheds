@@ -2237,6 +2237,14 @@ def _base_member(pdir: Path, p50, latest: dict):
     return base_member
 
 
+def _merge_pieces(old: dict, got: dict) -> list:
+    """A window's ``(site, wkb)`` pieces after a join: the joined ones replace the site's
+    old ones.  An empty joined piece is kept: it records that no 1 m path in the window
+    reaches the site, so assembly drops the site's 50 m area there instead of keeping it."""
+    keep = [(s, w) for s, w in zip(old["site"], old["wkb"]) if s not in got]
+    return keep + list(got.items())
+
+
 def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
     """Join every exact labelling and write its pieces (replacing the site's pieces in
     those windows); with ``only``, rewrite only those sites' pieces (the exits of every
@@ -2291,8 +2299,7 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
     for key, got in new.items():
         f = pdir / f"{key[0]}_{key[1]}.parquet"
         t = pq.read_table(f).to_pydict() if f.exists() else {"site": [], "wkb": []}
-        keep = [(s, w) for s, w in zip(t["site"], t["wkb"]) if s not in got]
-        keep += [(i, w) for i, w in got.items() if not shapely.from_wkb(w).is_empty]
+        keep = _merge_pieces(t, got)
         written += len(got)
         tbl = pa.table({"site": pa.array([s for s, _ in keep], pa.int32()),
                         "wkb": pa.array([w for _, w in keep], pa.binary())})

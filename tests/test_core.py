@@ -660,3 +660,17 @@ def test_exits_into_band_windows_use_the_band_pieces(tmp_path):
     member = _base_member(tmp_path, p50, latest={((1, 0), 0): "f"})
     assert member(0, x, y).tolist() == [True, True, True]
 
+
+
+def test_join_keeps_empty_pieces():
+    import shapely
+
+    from protected_area_watersheds.refine import _merge_pieces
+
+    full = shapely.to_wkb(shapely.box(0, 0, 10, 10))
+    empty = shapely.to_wkb(shapely.Polygon())
+    old = {"site": [1, 2], "wkb": [full, full]}
+    out = dict(_merge_pieces(old, {2: empty, 3: full}))
+    # site 1 untouched, site 2's joined answer is empty but still recorded, site 3 added
+    assert out[1] == full and out[3] == full
+    assert shapely.from_wkb(out[2]).is_empty
