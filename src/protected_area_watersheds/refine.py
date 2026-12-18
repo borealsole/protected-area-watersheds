@@ -69,7 +69,7 @@ from rasterio import features
 from rasterio.transform import from_origin
 
 from . import culverts
-from .hydrology import NODATA
+from .hydrology import DCOL, DROW, NODATA
 from .lidar_bands import label_paths_core
 from .lidar_bands import refine as band_refine
 from .lidar_dtm import PRODUCT, RESOLUTION, SEARCH_URL, YEAR, condition
@@ -786,7 +786,7 @@ def exact_window(key, zips: list[str]) -> dict:
                          out, exits, np.zeros(n1 * n1, np.uint8), np.empty(n1 * n1, np.int32))
         del bits
         sl = (slice(MARGIN, MARGIN + TILE), slice(MARGIN, MARGIN + TILE))
-        out = np.where(active != 0, out, np.where(valid | nocov.reshape(-1), base, np.uint64(0)))
+        out = np.where(active != 0, out, base)
         out = out.reshape(n1, n1)[sl].copy()
         del base
         ex = exits.reshape(n1, n1)[sl].copy()
@@ -1410,12 +1410,79 @@ def _core_cells(key) -> np.ndarray:
     return (rr * GRID_N + cc).reshape(-1)
 
 
-def _window_mask(key, geom) -> np.ndarray:
-    """Packed 50 m membership of ``geom`` over a whole window (core and margin)."""
+def _window_mask(key, geom, rt=None) -> np.ndarray:
+    """Packed 50 m membership of ``geom`` over a whole window (core and margin); with the
+    route grids ``rt`` (:func:`route_grids`), undrawn water takes its routed membership."""
     tx, ty = key
     tr = from_origin(tx * TILE - MARGIN, ty * TILE + TILE + MARGIN, CELL, CELL)
-    m = features.rasterize([(geom, 1)], out_shape=(WIN, WIN), transform=tr, dtype=np.uint8)
-    return np.packbits(m.astype(bool))
+    m = features.rasterize([(geom, 1)], out_shape=(WIN, WIN), transform=tr, dtype=np.uint8).astype(bool)
+    if rt is not None:
+        m = _routed_mask(key, geom, m, rt)
+    return np.packbits(m)
+
+
+# --- membership of water the 50 m watersheds do not draw ----------------------
+#
+# The 50 m watersheds never draw open sea (step 6), and the sea rule also classes some
+# tidal channels as sea, for example the Ribble through Preston.  Water there still
+# follows the freshwater route (step 7) into the sites downstream, so a 1 m path that
+# reaches it must take the membership of that route, not the drawn outline's "outside".
+
+ROUTE_MAX_STEPS = 4000  # 50 m cells (200 km)
+_RT: dict = {}
+
+
+def route_grids(workdir: Path) -> dict | None:
+    """Memory maps of the 50 m route, water, sea and D8 grids, or None for runs without
+    the freshwater-route rule."""
+    if "route" not in _RT:
+        r = sorted(Path(workdir).glob("route_*.npy"), key=lambda p: p.stat().st_mtime)
+        _RT["route"] = None
+        if r:
+            tag = r[-1].stem.split("_", 1)[1]
+            d8, sea = _coarse(Path(workdir))
+            _RT.update(route=np.load(r[-1], mmap_mode="r").reshape(-1),
+                       water=np.load(Path(workdir) / f"water_{tag}.npy", mmap_mode="r").reshape(-1),
+                       d8=np.asarray(d8).reshape(-1), sea=np.asarray(sea).reshape(-1))
+    return _RT if _RT["route"] is not None else None
+
+
+def _undrawn(rt: dict, idx: np.ndarray) -> np.ndarray:
+    """Whether 50 m cells ``idx`` are water that no 50 m watershed draws (sea, or no DEM)."""
+    return (rt["water"][idx] != 0) & ((rt["sea"][idx] == 1) | (rt["d8"][idx] == NODATA))
+
+
+def _routed_mask(key, geom, m: np.ndarray, rt: dict) -> np.ndarray:
+    """``m`` (bool, WIN x WIN) plus the window's undrawn water cells whose 50 m route
+    enters ``geom`` (a cell whose centre lies in it) before reaching drawn ground or an
+    outlet."""
+    tx, ty = key
+    r0 = GRID_N - (ty * TILE + TILE + MARGIN) // CELL
+    c0 = (tx * TILE - MARGIN) // CELL
+    rr, cc = np.meshgrid(np.arange(WIN) + r0, np.arange(WIN) + c0, indexing="ij")
+    ok = ((rr >= 0) & (rr < GRID_N) & (cc >= 0) & (cc < GRID_N) & ~m).reshape(-1)
+    idx = (rr * GRID_N + cc).reshape(-1)[ok]
+    und = _undrawn(rt, idx)
+    if not und.any():
+        return m
+    pos = np.flatnonzero(ok)[und]
+    cur = idx[und].astype(np.int64)
+    res = np.zeros(cur.size, bool)
+    act = np.arange(cur.size)
+    shapely.prepare(geom)
+    for _ in range(ROUTE_MAX_STEPS):
+        if act.size == 0:
+            break
+        r, c = cur // GRID_N, cur % GRID_N
+        inside = shapely.contains_xy(geom, c * CELL + CELL / 2, GRID_N * CELL - r * CELL - CELL / 2)
+        res[act[inside]] = True
+        d = rt["route"][cur].astype(np.int64)
+        go = ~inside & _undrawn(rt, cur) & (d < 8)
+        d = d[go]
+        act, cur = act[go], (r[go] + DROW[d]) * GRID_N + (c[go] + DCOL[d])
+    out = m.reshape(-1).copy()
+    out[pos] = res
+    return out.reshape(WIN, WIN)
 
 
 def rebase(workdir: Path, outdir: Path) -> int:
@@ -1734,6 +1801,7 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
         index = set(pickle.load(f)["index"])
     p50 = base_layer(workdir, b50)
     tag = _exact_tag(rdir)
+    rt = route_grids(workdir)
     g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M)
     seams = seam_windows(g, p50, index, workers)
     del g
@@ -1759,7 +1827,7 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
         for key in keys & index:
             e = windows.setdefault(key, {"sites": [], "masks": []})
             e["sites"].append(int(i))
-            e["masks"].append(_window_mask(key, geom))
+            e["masks"].append(_window_mask(key, geom, rt))
     log.info("exact pass %d: %d watersheds with seams, %d windows, %d site-windows", tag, len(want),
              len(windows), sum(len(v["sites"]) for v in windows.values()))
     with open(rdir / "exact" / f"plan{tag}.part", "wb") as f:
@@ -1852,6 +1920,7 @@ def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
     with open(rdir / "windows.pkl", "rb") as f:
         index = set(pickle.load(f)["index"])
     p50 = base_layer(Path(workdir), base50_dir(Path(workdir), Path(outdir))).geometry.values
+    rt = route_grids(Path(workdir))
     tag = _exact_tag(rdir)
     windows: dict = {}
     for key, ids in entries.items():
@@ -1860,7 +1929,7 @@ def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
         e = windows.setdefault(key, {"sites": [], "masks": []})
         for i in sorted(ids):
             e["sites"].append(int(i))
-            e["masks"].append(_window_mask(key, p50[i]))
+            e["masks"].append(_window_mask(key, p50[i], rt))
     log.info("exact pass %d: %d sites, %d windows, %d site-windows", tag,
              len({i for v in entries.values() for i in v}), len(windows),
              sum(len(v["sites"]) for v in windows.values()))
@@ -2151,7 +2220,7 @@ def plan_relabel(workdir: Path, windows, outdir: Path | None = None, band_only: 
                 if (w, i) not in done:
                     e = out.setdefault(w, {"sites": [], "masks": []})
                     e["sites"].append(int(i))
-                    e["masks"].append(_window_mask(w, p50[i]))
+                    e["masks"].append(_window_mask(w, p50[i], route_grids(Path(workdir))))
     for (w, i), f in done.items():
         if band_only or w not in windows:
             continue

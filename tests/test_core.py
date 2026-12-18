@@ -615,6 +615,7 @@ def test_culvert_is_extended_and_cut_below_the_channel():
     """A culvert mapped only part-way through an embankment still opens it."""
     import shapely
     from rasterio.transform import from_origin
+
     from protected_area_watersheds.culverts import burn_culverts
 
     z = np.full((40, 40), 10.0, np.float32)
@@ -626,6 +627,7 @@ def test_culvert_is_extended_and_cut_below_the_channel():
 
 def test_dense_urban_block_enclosed_by_the_watershed_is_added():
     import shapely
+
     import protected_area_watersheds.refine as R
 
     g = shapely.box(0, 0, 1000, 1000).difference(shapely.box(400, 400, 600, 600))
@@ -674,3 +676,35 @@ def test_join_keeps_empty_pieces():
     # site 1 untouched, site 2's joined answer is empty but still recorded, site 3 added
     assert out[1] == full and out[3] == full
     assert shapely.from_wkb(out[2]).is_empty
+
+
+def test_routed_mask_gives_undrawn_water_its_route(monkeypatch):
+    import numpy as np
+    import shapely
+
+    import protected_area_watersheds.refine as R
+
+    for k, v in {"GRID_N": 40, "CELL": 50, "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
+        monkeypatch.setattr(R, k, v)
+    n = 40
+    route = np.full(n * n, 6, np.uint8)  # land drains north, away from the water
+    water = np.zeros(n * n, np.uint8)
+    sea = np.zeros(n * n, np.uint8)
+    d8 = np.zeros(n * n, np.uint8)
+    # a tidal channel on row 25 draining east: classed as sea (undrawn) up to column 15,
+    # drawn water from column 16, where the watershed of a site downstream begins
+    for c in range(9, 21):
+        route[25 * n + c], water[25 * n + c], sea[25 * n + c] = 0, 1, int(c <= 15)
+    # undrawn water on row 22 draining west, away from the site, to an outlet
+    for c in range(8, 13):
+        route[22 * n + c], water[22 * n + c], sea[22 * n + c] = 4, 1, 1
+    route[22 * n + 8] = 254
+    rt = {"route": route, "water": water, "sea": sea, "d8": d8}
+    geom = shapely.box(16 * 50, 2000 - 27 * 50, 21 * 50, 2000 - 24 * 50)  # rows 24-26, columns 16-20
+    key = (1, 1)  # window rows 19-30, columns 9-20
+    m = np.zeros((12, 12), bool)
+    m[24 - 19:27 - 19, 16 - 9:21 - 9] = True
+    out = R._routed_mask(key, geom, m, rt)
+    assert out[25 - 19, 0:7].all()  # the undrawn channel upstream of the site joins it
+    assert not out[22 - 19, 0:4].any()  # water draining away stays out
+    assert (out & ~m).sum() == 7
