@@ -593,8 +593,9 @@ def test_read_dtm_fills_gaps_in_priority_order(tmp_path):
 
 
 def test_gap_ends_take_coarse_membership():
-    """A 1 m path stopping against a hole in the DTM takes the 50 m answer; one stopping
-    against the sea does not."""
+    """A 1 m path stopping against a hole in the DTM, or against the sea (an estuary head
+    or the coast), takes the 50 m answer of the cell where it stops; an outlet at the edge
+    of the window is not an end."""
     from protected_area_watersheds.refine import _gap_ends
 
     n = 6
@@ -604,10 +605,10 @@ def test_gap_ends_take_coarse_membership():
     valid[2, 0] = False  # sea (not a coverage gap)
     valid[2, 5] = nocov[2, 5] = False, True  # survey gap
     dirs[~valid] = 255
-    dirs[2, 1] = dirs[2, 4] = 8  # cells draining off the data
+    dirs[2, 1] = dirs[2, 4] = dirs[5, 3] = 8  # cells draining off the data
     ends = _gap_ends(dirs.reshape(-1), valid.reshape(-1), nocov.reshape(-1), n).reshape(n, n)
-    assert ends[2, 4] and not ends[2, 1]
-    assert ends.sum() == 1
+    assert ends[2, 4] and ends[2, 1] and not ends[5, 3]
+    assert ends.sum() == 2
 
 
 def test_culvert_is_extended_and_cut_below_the_channel():
@@ -658,3 +659,4 @@ def test_exits_into_band_windows_use_the_band_pieces(tmp_path):
     # once the site has an exact labelling in (1, 0), its pieces there are not used
     member = _base_member(tmp_path, p50, latest={((1, 0), 0): "f"})
     assert member(0, x, y).tolist() == [True, True, True]
+

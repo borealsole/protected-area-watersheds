@@ -801,15 +801,17 @@ def exact_window(key, zips: list[str]) -> dict:
 
 
 def _gap_ends(dirs: np.ndarray, valid: np.ndarray, nocov: np.ndarray, n: int) -> np.ndarray:
-    """Flat index mask of cells whose 1 m path ends against a gap in the DTM coverage.
+    """Flat index mask of cells whose 1 m path ends against a gap in the DTM or the sea.
 
     Priority flooding drains every cell to the edge of the data, so a path that reaches
-    a hole in the survey stops there with no direction.  Such a path has not reached the
-    sea or left the catchment: it takes the 50 m membership of the cell where it stops.
-    (Cells stopping against the sea keep no membership.)
+    a hole in the survey, or the open sea (an estuary head or the coast), stops there
+    with no direction.  It takes the 50 m membership of the cell where it stops: at a
+    gap, as the path has not left the catchment; at the sea, as the 50 m model decides
+    where water entering the sea there goes (the freshwater-route rule), so land
+    draining into an estuary or along the coast keeps the sites that route reaches.
     """
     ends = (valid & (dirs >= 8)).reshape(n, n)
-    gap = nocov.reshape(n, n)
+    gap = nocov.reshape(n, n) | ~valid.reshape(n, n)
     near = np.zeros_like(gap)
     near[1:, :] |= gap[:-1, :]
     near[:-1, :] |= gap[1:, :]
