@@ -615,3 +615,45 @@ one crossing with unclear direction, and 854 follow a rural road with no waterwa
 
   The 35 km² attributed to Cromford Canal SSSI (watershed 7.6 km²) comes from canal
   feeders and should not be reconnected.
+
+### Would carving ditches change the watersheds of ditch-rich sites?
+
+A test redrew ten watersheds of sites with dense OSM ditch networks (2–8 km of ditch and drain
+per km² of watershed) twice with the published 1 m method: once as published, and once
+with every OSM ditch and drain lowered into the DTM first, by 1 m and then by 0.5 m.
+The script is [`scripts/experiments/ditch_carve_test.py`](../scripts/experiments/ditch_carve_test.py).
+Each site was run as one region covering its watershed plus 750 m. Paths reaching the
+edge of the region, a survey gap or 50 m water take the published membership there. The
+as-published rerun matched the published watershed closely for seven sites
+(intersection over union 0.86–1.00), but not for three (Leven Canal 0.71, Woodwalton Fen
+0.55, Shippea Hill 0.04), so their changes below are only indicative.
+
+| Site | Published km² | Rerun km² | 1 m carve: gained / lost km² | 0.5 m carve: gained / lost km² |
+|---|---|---|---|---|
+| Kenn Church, Kenn Pier & Yew Tree Farm SSSI | 43.2 | 43.3 | 1.2 / **29.9** | 0.5 / **29.9** |
+| Puxton Moor SSSI | 32.0 | 32.0 | 2.4 / 0.5 | 2.4 / 0.5 |
+| Strensall Common SAC | 17.8 | 17.8 | 0.4 / 0.3 | 0.4 / 0.3 |
+| Stow-cum-Quy Fen SSSI | 8.1 | 8.1 | 0.3 / 0.0 | 0.3 / 0.0 |
+| Adventurers' Land SSSI | 4.2 | 4.9 | 0.3 / 0.0 | 0.1 / 0.0 |
+| Gordano Valley SSSI | 6.8 | 6.9 | 0.1 / 0 | 0.1 / 0 |
+| Sizewell Marshes SSSI | 13.2 | 13.5 | 0 / 0.0 | 0 / 0.0 |
+| Leven Canal SSSI | 27.6 | 19.6 | 2.0 / 0 | 0.0 / 0.0 |
+| Woodwalton Fen SSSI | 33.6 | 18.6 | 0.1 / 0.0 | 1.8 / 0.0 |
+| Shippea Hill SSSI | 35.6 | 4.0 | 5.3 / 0.4 | 3.9 / 0.9 |
+
+* **Kenn Church loses two-thirds of its watershed.** On the North Somerset Levels, carving
+  the rhynes diverts one 29.5 km² block, the moors and hill slopes around Nailsea and
+  Backwell, to another outfall. The change is the same at 1 m and 0.5 m, so one link
+  in the ditch network decides it, not how deep the ditches are cut. Neighbouring Puxton
+  Moor gains 2.4 km².
+* **Elsewhere the changes are a few per cent.** Most are gains, where a ditch carries
+  water across a low divide into the site. On Strensall Common, gains and losses balance.
+* **Depth matters on the flattest fens.** Adventurers' Land, Leven Canal and Woodwalton
+  Fen change differently at the two depths, which shows the result is sensitive there.
+
+Carving therefore helps where a ditch carries water across a road or low divide. In
+interconnected drainage on levels and fens, it can move whole blocks between outfalls
+in ways that depend on single ditch links, and on sluices and pumps the data do not
+describe. The carve here lowers every ditch cell by the same depth and ignores the
+direction OSM records for each ditch. A safer version would lower ditches progressively
+along their mapped direction, and only where they cross a divide near a road.
