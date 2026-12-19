@@ -390,10 +390,11 @@ def test_culvert_burning_opens_embankment():
     line = shapely.LineString([(20.5, 40 - 16.5), (20.5, 40 - 24.5)])
     zl = z.copy()
     assert burn_culverts(zl, tr, lines=[line]) > 0
-    assert (zl[18:23, 20] == 10.0).all() and (zl[18:23, 5] == 14.0).all()
+    # cut 0.5 m below the channel at its ends
+    assert (zl[18:23, 20] == 9.5).all() and (zl[18:23, 5] == 14.0).all()
     zp = z.copy()
     assert burn_culverts(zp, tr, points=[shapely.Point(20.5, 40 - 20.5)], radius=5) > 0
-    assert (zp[18:23, 20] == 10.0).all() and (zp[18:23, 5] == 14.0).all()
+    assert (zp[18:23, 20] == 9.5).all() and (zp[18:23, 5] == 14.0).all()
 
 
 def test_refine_tile_ids_and_helpers():
@@ -592,8 +593,9 @@ def test_read_dtm_fills_gaps_in_priority_order(tmp_path):
 
 
 def test_gap_ends_take_coarse_membership():
-    """A 1 m path stopping against a hole in the DTM takes the 50 m answer; one stopping
-    against the sea does not."""
+    """A 1 m path stopping against a hole in the DTM, or against the sea (an estuary head
+    or the coast), takes the 50 m answer of the cell where it stops; an outlet at the edge
+    of the window is not an end."""
     from protected_area_watersheds.refine import _gap_ends
 
     n = 6
@@ -603,7 +605,129 @@ def test_gap_ends_take_coarse_membership():
     valid[2, 0] = False  # sea (not a coverage gap)
     valid[2, 5] = nocov[2, 5] = False, True  # survey gap
     dirs[~valid] = 255
-    dirs[2, 1] = dirs[2, 4] = 8  # cells draining off the data
+    dirs[2, 1] = dirs[2, 4] = dirs[5, 3] = 8  # cells draining off the data
     ends = _gap_ends(dirs.reshape(-1), valid.reshape(-1), nocov.reshape(-1), n).reshape(n, n)
-    assert ends[2, 4] and not ends[2, 1]
-    assert ends.sum() == 1
+    assert ends[2, 4] and ends[2, 1] and not ends[5, 3]
+    assert ends.sum() == 2
+
+
+def test_culvert_is_extended_and_cut_below_the_channel():
+    """A culvert mapped only part-way through an embankment still opens it."""
+    import shapely
+    from rasterio.transform import from_origin
+
+    from protected_area_watersheds.culverts import burn_culverts
+
+    z = np.full((40, 40), 10.0, np.float32)
+    z[:, 18:22] = 14.0  # embankment, columns 18-21
+    line = shapely.LineString([(19.5, 20.5), (20.5, 20.5)])  # mapped across its crest only
+    burn_culverts(z, from_origin(0, 40, 1, 1), lines=[line])
+    assert (z[19, 15:25] <= 9.5 + 1e-6).all()
+
+
+def test_dense_urban_block_enclosed_by_the_watershed_is_added():
+    import shapely
+
+    import protected_area_watersheds.refine as R
+
+    g = shapely.box(0, 0, 1000, 1000).difference(shapely.box(400, 400, 600, 600))
+    p50 = shapely.box(0, 0, 1000, 1000)
+    n = R.GRID_N * R.CELL // R.DENSITY_CELL
+    R._A["density"] = np.full((n, n), 20.0, np.float32)
+    try:
+        assert R._fill_urban(g, p50).area == p50.area
+        R._A["density"] = np.full((n, n), 5.0, np.float32)
+        assert R._fill_urban(g, p50).area == g.area
+    finally:
+        R._A.clear()
+
+
+def test_exits_into_band_windows_use_the_band_pieces(tmp_path):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from protected_area_watersheds.refine import TILE, _base_member
+
+    # Site 0's 50 m base covers the whole of windows (0, 0) and (1, 0); its 1 m band
+    # pieces in (1, 0) cover only the left half of that window, and (0, 0) has none.
+    p50 = [shapely.box(0, 0, 2 * TILE, TILE)]
+    piece = shapely.box(TILE, 0, TILE + TILE // 2, TILE)
+    pq.write_table(pa.table({"site": pa.array([0], pa.int32()), "wkb": pa.array([piece.wkb], pa.binary())}),
+                   tmp_path / "1_0.parquet")
+    member = _base_member(tmp_path, p50, latest={})
+    x = np.array([10, TILE + 10, 2 * TILE - 10])
+    y = np.array([10, 10, 10])
+    assert member(0, x, y).tolist() == [True, True, False]
+    # once the site has an exact labelling in (1, 0), its pieces there are not used
+    member = _base_member(tmp_path, p50, latest={((1, 0), 0): "f"})
+    assert member(0, x, y).tolist() == [True, True, True]
+
+
+
+def test_join_keeps_empty_pieces():
+    import shapely
+
+    from protected_area_watersheds.refine import _merge_pieces
+
+    full = shapely.to_wkb(shapely.box(0, 0, 10, 10))
+    empty = shapely.to_wkb(shapely.Polygon())
+    old = {"site": [1, 2], "wkb": [full, full]}
+    out = dict(_merge_pieces(old, {2: empty, 3: full}))
+    # site 1 untouched, site 2's joined answer is empty but still recorded, site 3 added
+    assert out[1] == full and out[3] == full
+    assert shapely.from_wkb(out[2]).is_empty
+
+
+def test_routed_mask_gives_undrawn_water_its_route(monkeypatch):
+    import numpy as np
+    import shapely
+
+    import protected_area_watersheds.refine as R
+
+    for k, v in {"GRID_N": 40, "CELL": 50, "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
+        monkeypatch.setattr(R, k, v)
+    n = 40
+    route = np.full(n * n, 6, np.uint8)  # land drains north, away from the water
+    water = np.zeros(n * n, np.uint8)
+    sea = np.zeros(n * n, np.uint8)
+    d8 = np.zeros(n * n, np.uint8)
+    # a tidal channel on row 25 draining east: classed as sea (undrawn) up to column 15,
+    # drawn water from column 16, where the watershed of a site downstream begins
+    for c in range(9, 21):
+        route[25 * n + c], water[25 * n + c], sea[25 * n + c] = 0, 1, int(c <= 15)
+    # undrawn water on row 22 draining west, away from the site, to an outlet
+    for c in range(8, 13):
+        route[22 * n + c], water[22 * n + c], sea[22 * n + c] = 4, 1, 1
+    route[22 * n + 8] = 254
+    rt = {"route": route, "water": water, "sea": sea, "d8": d8}
+    geom = shapely.box(16 * 50, 2000 - 27 * 50, 21 * 50, 2000 - 24 * 50)  # rows 24-26, columns 16-20
+    key = (1, 1)  # window rows 19-30, columns 9-20
+    m = np.zeros((12, 12), bool)
+    m[24 - 19:27 - 19, 16 - 9:21 - 9] = True
+    out = R._routed_mask(key, geom, m, rt)
+    assert out[25 - 19, 0:7].all()  # the undrawn channel upstream of the site joins it
+    assert not out[22 - 19, 0:4].any()  # water draining away stays out
+    assert (out & ~m).sum() == 7
+
+
+def test_assembly_leaves_open_sea_out_but_keeps_the_site():
+    import shapely
+
+    import protected_area_watersheds.refine as R
+
+    T = R.TILE
+    p50 = shapely.box(0, 0, 2 * T, T)  # 50 m watershed over two tiles
+    site = shapely.box(T + 100, 100, T + 300, 300)  # a site partly in the sea
+    piece = shapely.box(0, 0, T, T)  # the 1 m answer of tile (0, 0): all of it
+    sea = shapely.box(T - 500, 0, T, T)  # undrawn water along the tile's east edge
+    R._A.clear()
+    R._A.update(p50=[p50], sites=[site], parts={0: ([(0, 0)], [shapely.to_wkb(piece)])},
+                simplify=0.0, fallback=False, density=None, undrawn={(0, 0): sea})
+    try:
+        _, wkb, _, _ = R._assemble_site(0)
+    finally:
+        R._A.clear()
+    g = shapely.from_wkb(wkb)
+    assert g.contains(site)
+    assert not g.intersects(shapely.box(T - 400, 400, T - 100, T - 400))  # sea left out
+    assert abs(g.area - (2 * T * T - 500 * T)) < 1.0

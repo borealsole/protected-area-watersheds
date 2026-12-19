@@ -63,7 +63,10 @@
           site itself. Its boundaries are then redrawn at 1&nbsp;m from the Environment Agency's LIDAR
           Composite DTM (gaps filled from the EA National LIDAR Programme and survey DTMs), the Welsh
           Government LiDAR DTM in Wales and the Scottish Public Sector LiDAR DTM in Scotland, with culverts
-          and bridges from OpenStreetMap and EA River Obstacles opened, wherever 1&nbsp;m data exist. It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
+          and bridges from OpenStreetMap and EA River Obstacles opened, wherever 1&nbsp;m data exist.
+          Where a mapped stream crosses a road or railway with no culvert or bridge mapped, a culvert is
+          assumed. In dense urban street areas, a block cut off from a watershed it is nearly surrounded by
+          is added to it. It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
           In estuaries and the sea, river water is followed along the shortest route out to sea: down
           the estuary, out through its mouth and 5&nbsp;km beyond the coastal zone. A tidal, coastal or
           marine site receives a river when that route passes through or within 1&nbsp;km of water the

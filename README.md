@@ -48,7 +48,7 @@ and offers them zipped (about a quarter of the size); to make them locally, run
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
 | `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
-| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 97 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 6 that lie outside the LIDAR coverage or are the site itself |
+| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 25 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 6 that lie outside the LIDAR coverage or are the site itself |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
 For SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
@@ -143,9 +143,12 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
    * **Hydrological conditioning.** In each window, culverts and bridges are opened through
      road and rail embankments: OpenStreetMap culvert lines (121,416 in England, and
      4,246 more across the Scottish border area) and watercourses under OpenStreetMap
-     bridges (74,688 and 3,194 pieces) are lowered to the lower of their ends, and EA River
-     Obstacles culverts (27,697 points; none in Scotland) are lowered across 15 m.
-     OS Open Rivers watercourses (canals excluded) are burned 5 m in. Depressions are then
+     bridges (74,688 and 3,194 pieces) are extended 10 m at each end and cut 0.5 m below
+     the lowest ground within 5 m of either end, and EA River Obstacles culverts (27,697
+     points; none in Scotland) are lowered across 15 m. Where a watercourse crosses a road,
+     track or railway with none of these mapped nearby, it is opened as a culvert too
+     (*Culverts at crossings*, below). OS Open Rivers watercourses (canals excluded) are
+     burned 5 m in. Depressions are then
      breached and filled, and flats are routed by Priority-Flood, as in step 3. Cells at or
      below 4 m on 50 m sea cells are treated as sea.
    * **Shared units.** Every 1 m cell is labelled with the set of sites it drains into, one
@@ -219,22 +222,65 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      passes followed (282, 152, 94 and 67 windows).
    * **Gap ends.** Priority-Flood drains every cell to the edge of the data, so a 1 m path
      that runs into a hole in the survey stops there. Such a path takes the 50 m membership
-     of the cell where it stops (one stopping against the sea takes none). Before this rule,
+     of the cell where it stops. Before this rule,
      those paths counted as leaving every catchment, which dropped whole valleys where
      coverage is patchy, for example about 400 km² of the Teviot from the River Tweed. The
      799 windows where that had removed land were relabelled (4.9 hours), and one catch-up
      pass (22 windows) followed.
-   * **Seam fallback.** 97 watersheds still have seams totalling more than 2 km, or more
+   * **Culverts at crossings.** A check of the published boundaries found 160 places
+     where a mapped stream flowing into a site met a road or railway and the 1 m boundary
+     stopped there, 102 of them with no culvert or bridge mapped. Water passes under
+     nearly every such crossing, so where an OpenStreetMap waterway or an OS Open Rivers
+     watercourse (canals excluded) crosses an OpenStreetMap road, track or railway with no
+     OSM culvert, OSM bridge or River Obstacles culvert within 20 m, the watercourse within
+     25 m of the crossing is opened as a culvert
+     ([`crossing_culverts`](src/protected_area_watersheds/culverts.py); 108,618 in England
+     and 6,802 across the Scottish border area). Mapped culverts are now also burned along
+     their whole length and beyond their ends (*Hydrological conditioning*, above), so one
+     whose mapped line stops short of the channel still connects it. Every window within
+     30 m of a culvert or crossing that holds a refined boundary was relabelled (1,538
+     windows, then 31 in a catch-up pass), and so were the windows of watersheds still
+     drawn by the band method of the first passes (1,567 windows, then 137).
+   * **Sea ends.** A 1 m path can also end where the land meets open sea at 1 m, often
+     at the head of an estuary that the 50 m grid already counts as water. Such a path now
+     takes the 50 m membership of the cell where it stops, as at a survey gap, so the
+     freshwater route of steps 7–8 decides where its water goes. Before this rule, those
+     paths counted as leaving every catchment, which cut land from estuary and coastal
+     sites (Polruan to Polperro SAC had lost about 90 km² of the upper Fowey). The 688
+     windows with coast in their core were relabelled, and a catch-up pass (21 windows) followed.
+   * **Routed water.** The 50 m watersheds never draw open sea (step 6), and the sea rule
+     also classes some tidal channels as sea, for example the Ribble through Preston. The
+     1 m labelling had taken the drawn 50 m outline as the membership of water cells, so a
+     path reaching such a channel counted as reaching no site: Ribble & Alt Estuaries SPA
+     lost 868 km² of the Ribble basin. Water the 50 m watersheds do not draw now takes the
+     membership of its freshwater route (step 7): it belongs to a site if its route enters
+     the site's watershed ([`_routed_mask`](src/protected_area_watersheds/refine.py)). The
+     844 windows where this changed a site's membership were relabelled (385 sites), with
+     a catch-up pass (49 windows). As at 50 m, that water is a route only: assembly leaves
+     it out of the drawn watershed, keeping the site itself.
+   * **Empty joins.** A window whose join gave a site no 1 m cells had written nothing, so
+     assembly kept the site's 50 m area there. That left phantom area and long straight
+     seams, mostly in estuary and coastal basins; an empty result is now kept as such.
+   * **Dense urban blocks.** In towns, kerbs and buildings break the 1 m divide into small
+     blocks that drain to street gullies and sewers the DTM cannot see, so the 1 m model
+     can cut such a block off from the watershed around it. Where a block is cut off (a
+     hole in the watershed, or land the 50 m watershed includes) and at least 80% of its
+     edge borders the watershed, it is added back if it is at least 2,500 m² and the
+     OpenStreetMap road density over it is at least 15 km per km²
+     ([`_fill_urban`](src/protected_area_watersheds/refine.py)). This added 13.2 km² to 164 watersheds, a median of 0.02 km² each; the largest, 6 km² of Farnborough and Aldershot, joined Thames Basin Heaths SPA.
+   * **Seam fallback.** 25 watersheds still have seams totalling more than 2 km, or more
      than 250 m and 1% of their perimeter. They keep their (re-traced) 50 m geometry,
-     unioned with the site, and have `lidar_1m = False`. 95 of all 103 watersheds without
-     1 m boundaries are over 10 km² (64 over 1,000 km²); most are the basins of estuary,
-     coastal and offshore sites, whose boundaries meet tidal water along many tile edges,
-     such as Liverpool Bay, the Greater Wash, the Solway Firth and the Broads. Others are
-     inland sites where the 1 m and 50 m divides disagree by much more than the seams,
-     such as the Somerset Levels moors (Westhay Heath, Moorlinch, North Moor). In the
-     refined watersheds, seams remain in 224, mostly short: 416 pieces, median 50 m, 99%
-     under 0.9 km, 51 km in all, and under 0.4% of the perimeter in 90% of these
-     watersheds.
+     unioned with the site, and have `lidar_1m = False`. 25 of all 31 watersheds without
+     1 m boundaries are over 10 km² (6 over 1,000 km²). Of the six largest, three are
+     offshore sites whose watershed is the site itself (Dogger Bank, North Norfolk
+     Sandbanks and Saturn Reef, Wight-Barfleur Reef) and three are the Broads (The Broads
+     SAC, Broadland SPA and Ramsar). Most of the other fallbacks are fens and levels with
+     pumped drainage, where the flat 1 m divides disagree by much more than the seams: the
+     Somerset Levels moors (Westhay Moor, Moorlinch, Catcott Edington and Chilton Moors,
+     North Moor), Nene Washes, Holme Fen, Horbling Fen and Epworth Turbary. Peak District
+     Dales (607 km²) and Witton Lime Beds (123 km²) are the largest inland exceptions. In the
+     refined watersheds, seams remain in 195, mostly short: 294 pieces, median 20 m,
+     24 km in all, and under 0.2% of the perimeter in 90% of these watersheds.
 
 ### Validation
 
@@ -255,7 +301,7 @@ Every output geometry is valid, every site code appears exactly once, and every 
 polygon lies entirely within its watershed.
 
 Against the 50 m watersheds (steps 1–8), the 1 m area of a refined watershed is within 1%
-for 23% of sites and within 10% for 58%. 534 shrank by more than half and 158 more
+for 24% of sites and within 10% for 59%. 528 shrank by more than half and 147 more
 than doubled, mostly through the river rule (step 9, *Rebase*). In the Leighton Moss test
 window, the 1 m watersheds match the Environment Agency's own 1 m flow grid to an
 area-weighted IoU of 0.98 once culverts are opened
@@ -277,8 +323,9 @@ and find the seams. Every pass downloads its tiles again (only 400 are cached), 
 whole run fetched about 24,000 DTM tiles, and the reseat pass about 3,500 more. The exact
 joins took 16.5 hours over three passes (about 7,300 tile downloads) plus about 8 hours of
 joining, most of it the first join. The Wales, Scotland and gap passes took about 22
-hours of labelling (about 8,300 tile downloads) and about 20 hours of joining. The final
-assembly takes about 15 minutes.
+hours of labelling (about 8,300 tile downloads) and about 20 hours of joining. The culvert,
+band and sea-end passes took about 25 hours of labelling (about 14,000 tile downloads)
+and about 38 hours of joining. The final assembly takes about 15 minutes.
 
 ## Web map
 
@@ -378,6 +425,19 @@ python -m protected_area_watersheds.refine exact-index --workdir work --outdir o
 
 Labellings made before the gap-end rule (step 9) were relabelled from a one-off scan for
 paths that had stopped at survey gaps; a run from scratch applies the rule throughout.
+The same holds for the sea-end rule, the crossing culverts and the deeper culvert burn.
+To apply the culvert changes to an existing run, `exact-culverts` writes the crossing
+culverts (it reads OpenStreetMap roads, railways and waterways from the Overture release)
+and plans a relabelling of every window within 30 m of a culvert or crossing that holds a
+refined boundary, followed by `exact-run`, `exact-join --latest`, catch-up rounds and
+`assemble`; `assemble` applies the dense-urban fill:
+
+```bash
+python -m protected_area_watersheds.refine exact-culverts --workdir work --outdir outputs
+```
+
+The join is checkpointed (`work/refine/join_cache`), so an interrupted `exact-join`
+resumes where it stopped.
 
 `run` keeps a copy of the 50 m layers in `work/refine/base50`, downloads the DTM tiles one
 at a time (`--pause` seconds apart; at most `--max-cached` kept on disk, each deleted once
@@ -419,9 +479,14 @@ Tests: `pip install -e .[test] && pytest`.
   Southern North Sea SAC have very large watersheds even where little or no land drains
   to them.
 * **1 m boundaries** (step 9) follow every road, railway, hedge bank and ditch that the
-  DTM shows. Where water actually passes under them through a culvert or bridge missing
-  from OpenStreetMap and River Obstacles, the 1 m divide is wrong; both sources miss many
-  small culverts, especially field drains under farm tracks. In managed wetlands, where
+  DTM shows. Crossings of mapped watercourses are opened as culverts, but where water
+  passes under a road or track through a culvert on an unmapped ditch or field drain, or a
+  ditch runs beside a road and crosses it unmapped, the 1 m divide is wrong. A check after
+  the culvert pass found 88 places where a mapped stream flowing towards a site meets a
+  road and the boundary stops there with no culvert mapped (in 86 watersheds,
+  68 km² cut off); in 79 of them the stream runs beside the road rather than under
+  it. In dense urban areas, blocks cut off by kerbs are added back (step 9), but sewers
+  can still carry water across divides the DTM shows. In managed wetlands, where
   sluices and pumps decide the flow, the result can differ from reality in either
   direction: for example, Leighton Moss SPA's watershed comes out at 12.7 km², against
   9.8 km² in the EA's own 1 m flow model. Compare `watershed_area_km2` with
@@ -440,10 +505,10 @@ Tests: `pip install -e .[test] && pytest`.
   2.1 km²), while a small site that a river crosses receives the whole basin. A channel
   20 m outside a site and one 5 m inside are therefore treated very differently. Compare
   `watershed_area_km2` with `watershed_area_50m_km2` to find these sites.
-* **Seams.** 224 refined watersheds keep short straight seams along 5 km tile edges where
-  neighbouring tiles disagree (median 50 m; see step 9). 97 with longer seams keep a
-  50 m boundary (`lidar_1m = False`), mostly the river basins of large estuary and
-  coastal sites.
+* **Seams.** 195 refined watersheds keep short straight seams along 5 km tile edges where
+  neighbouring tiles disagree (median 20 m; see step 9). 25 with longer seams keep a
+  50 m boundary (`lidar_1m = False`), mostly the Broads and fens and levels with pumped
+  drainage.
 
 ## Licence
 
@@ -451,7 +516,7 @@ Tests: `pip install -e .[test] && pytest`.
 * **Data in `outputs/`:** derived from Natural England, Ordnance Survey, Environment Agency,
   Natural Resources Wales, Welsh Government and Scottish Government data under the
   [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
-  The 1 m boundaries also used culverts and bridges from OpenStreetMap
+  The 1 m boundaries also used culverts, bridges, roads, railways and waterways from OpenStreetMap
   ([ODbL v1.0](https://opendatacommons.org/licenses/odbl/1-0/)), read from the Overture Maps
   release. No OpenStreetMap data is included in the outputs, so they are a *Produced Work* under
   the ODbL: they carry its notice, and share-alike does not apply to them.
