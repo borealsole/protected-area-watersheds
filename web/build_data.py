@@ -51,7 +51,7 @@ def _tiles(ws_path: Path, site_path: Path, out: Path, name: str) -> int:
         "tippecanoe", "-e", str(out), "--force", "--quiet", "--no-progress-indicator",
         "-n", name, "-A", ("© Natural England copyright. Contains OS data © Crown copyright and database right 2026. "
                "Contains Environment Agency and Natural Resources Wales information. "
-               "Culverts and bridges © OpenStreetMap contributors (ODbL)."),
+               "Culverts, bridges, roads, railways and waterways © OpenStreetMap contributors (ODbL)."),
         f"-Z{MINZOOM}", f"-z{MAXZOOM}",
         "--no-tile-compression",
         "--no-feature-limit", "--no-tile-size-limit",

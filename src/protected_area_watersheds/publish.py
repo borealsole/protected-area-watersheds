@@ -32,13 +32,26 @@ log = logging.getLogger(__name__)
 SIMPLIFY_M = 2.0
 RO_SOURCE = ("River Obstacles (culverts), Environment Agency and the Rivers Trust, "
              "https://river-obstacles-theriverstrust.hub.arcgis.com/ (OGL v3.0)")
-OSM_SOURCE = ("OpenStreetMap culverted waterways, bridges and waterways under bridges, read from the "
+OSM_SOURCE = ("OpenStreetMap culverted waterways, bridges, waterways under bridges, roads, "
+              "railways and waterways, read from the "
               f"Overture Maps release {OVERTURE_RELEASE} (https://overturemaps.org/), ODbL v1.0")
 ODBL_NOTICE = ("Contains information from OpenStreetMap, which is made available here under the "
                "Open Database Licence (ODbL), https://opendatacommons.org/licenses/odbl/1-0/ "
                "(the watersheds are a Produced Work; no OpenStreetMap data is included).")
 
 
+REFINE_DESCRIPTION = (" Boundaries redrawn at 1 m from open LIDAR DTMs of England, Wales and "
+                      "Scotland, with culverts, bridges and road and rail crossings of watercourses "
+                      "opened (lidar_1m = True), except where neighbouring 1 m tiles disagree.")
+DTM_SOURCES = "; ".join([
+    f"{DTM_TITLE}, Environment Agency, {DTM_PAGE} (OGL v3.0)",
+    "National LIDAR Programme DTM and LIDAR survey DTMs (1 m, 2016 on), Environment Agency, "
+    "https://environment.data.gov.uk/survey (OGL v3.0), filling gaps in the composite",
+    "Welsh Government LiDAR DTM 2020-2023, "
+    "https://datamap.gov.wales/layers/geonode:welsh_government_lidar_tile_catalogue_2020_2023 (OGL v3.0)",
+    "Scottish Public Sector LiDAR DTM, Scottish Remote Sensing Portal, "
+    "https://remotesensingdata.gov.scot/ (OGL v3.0)",
+])
 REFINE_ATTRIBUTIONS = (
     DTM_ATTRIBUTION[:-1] + " (LIDAR Composite DTM).",
     "Contains Environment Agency information © Environment Agency and/or database right (National LIDAR Programme and LIDAR survey DTMs).",
@@ -77,13 +90,10 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                                    "fallback_seam_m": list(FALLBACK_SEAM_M),
                                    "fallback_seam_share": FALLBACK_SEAM_SHARE}})
         md.update({
-            "description": (md["description"].replace(
-                "(by D8 overland flow on OS Terrain 50)",
-                "(by D8 overland flow on OS Terrain 50, with boundaries redrawn at 1 m from the "
-                "EA LIDAR Composite DTM, culverts and bridges opened)")),
+            "description": md["description"] + REFINE_DESCRIPTION,
             "licence": md["licence"] + ". " + ODBL_NOTICE,
             "attribution": " ".join([md["attribution"], *REFINE_ATTRIBUTIONS]),
-            "source_dtm_1m": f"{DTM_TITLE}, Environment Agency, {DTM_PAGE} (OGL v3.0)",
+            "source_dtm_1m": DTM_SOURCES,
             "source_culverts": f"{RO_SOURCE}; {OSM_SOURCE}",
             "processing": json.dumps(proc),
         })

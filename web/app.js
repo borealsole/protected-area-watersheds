@@ -437,7 +437,7 @@
       compact: true,
       customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026. " +
         "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. " +
-        "1 m boundaries: EA LIDAR Composite DTM, EA National LIDAR Programme, Welsh Government LiDAR, Scottish Public Sector LiDAR; culverts and bridges © OpenStreetMap contributors (ODbL), EA River Obstacles",
+        "1 m boundaries: EA LIDAR Composite DTM, EA National LIDAR Programme, Welsh Government LiDAR, Scottish Public Sector LiDAR; culverts, bridges, roads, railways and waterways © OpenStreetMap contributors (ODbL), EA River Obstacles",
     }));
     map.on("style.load", addOverlays);
     map.on("load", () => {

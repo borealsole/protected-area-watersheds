@@ -527,7 +527,7 @@ prototypes did not anticipate:
   Northumberland basins); relabelling them (4.9 hours) and one catch-up pass brought the
   Tweed sites back to 1 m. Where the survey has holes, boundaries now follow the 50 m
   cells through them: about a quarter of the Tweed basin's boundary.
-* **Final layers.** 4,446 of 4,549 watersheds have 1 m boundaries; 97 keep 50 m because
+* **Layers after the coverage run.** 4,446 of 4,549 watersheds have 1 m boundaries; 97 keep 50 m because
   of long seams (95 of the 103 without 1 m are over 10 km², 64 over 1,000 km²) and 224
   keep short seams, median 50 m, 51 km in all. Compared with the England-only run, the
   Severn Estuary, Wye Valley, Solent & Dorset Coast and Tweed sites gained 1 m
@@ -535,6 +535,47 @@ prototypes did not anticipate:
   sites and Somerset Levels moors, whose new 1 m answers still break along tile edges.
   The wider coverage came at about 22 hours of labelling, 8,300 tile downloads and 20
   hours of joining.
+* **Roads, culverts and crossings.** A check of those layers against OpenStreetMap roads,
+  railways and waterways found 160 places where a mapped stream flowing towards a site met
+  a road or railway and the 1 m boundary stopped there, 102 of them with no culvert or
+  bridge mapped. Every unmapped stream crossing of a road, track or railway (108,618 in
+  England, 6,802 across the Scottish border area) is now opened as a culvert unless an OSM
+  bridge or culvert, or a River Obstacles culvert, is mapped within 20 m, and mapped
+  culverts are burned along their whole length and 10 m beyond each end, 0.5 m below the
+  lowest ground within 5 m. Relabelling every window near a culvert or crossing (1,538,
+  then 31) and the windows still drawn by the band method (1,567, then 137) cut the
+  inflow crossings where a boundary stops from 160 to 120 and those with no culvert
+  mapped from 102 to 88 (86 watersheds, 68 km²). Of those 88, 79 are streams that run
+  beside a road within about 15 m rather than under it, often in a roadside ditch, where
+  a culvert cannot help.
+* **Three faults found in checking.** Checking the layers of these passes against the published ones showed:
+  1. *Empty joins.* A window whose join gave a site no 1 m cells wrote nothing, so
+     assembly kept the site's 50 m area there: 538 window-site pairs in 187 sites, almost
+     all truly empty. Keeping empty results cut the seam fallbacks from 82 to 28.
+  2. *Sea ends and routed water.* 1 m paths that end at the open sea, or at a tidal
+     channel the 50 m sea rule classes as sea (the Ribble through Preston), counted as
+     reaching no site, so Ribble & Alt Estuaries SPA had lost 868 km² and Polruan to
+     Polperro SAC about 90 km² of the upper Fowey. Such paths now take the membership of
+     their 50 m freshwater route; 688 coastal windows, then 844 windows whose membership
+     changed (385 sites), were relabelled. That water is a route only, and assembly
+     leaves it out of the drawn watershed, which also removed long seams across estuaries
+     (Greater Wash 57 km of seams to 47 m).
+  3. *Dense urban blocks.* Kerbs and buildings break the 1 m divide into street blocks
+     that drain to gullies and sewers. A block the 1 m model cuts off is added back if at
+     least 80% of its edge borders the watershed, it is at least 2,500 m² and the OSM road
+     density over it is at least 15 km per km²: 13.2 km² in 164 watersheds, median
+     0.02 km², the largest 6 km² of Farnborough and Aldershot (Thames Basin Heaths SPA).
+* **Final layers.** 4,518 of 4,549 watersheds have 1 m boundaries. 25 keep 50 m because
+  of long seams and 6 lie outside the LIDAR or are only the site itself. Over 1,000 km²,
+  only 6 lack 1 m boundaries (64 before), three offshore sites with no land watershed
+  and the three Broads sites; the rest are mostly fens and levels with pumped drainage.
+  195 watersheds keep short seams, 294 pieces, median 20 m, 24 km in all. Ribble & Alt
+  Estuaries (2,488 km²), Liverpool Bay (16,521 km²) and the Greater Wash (46,357 km²)
+  now have 1 m boundaries. Some large changes follow the river rule without the phantom
+  area that seams had kept, for example Wytham Woods SSSI (1,710 km², the Evenlode no
+  longer included). Pumped levels such as Westhay Heath (241 → 77 km²) and Byton and
+  Combe Moors (83 → 4.5 km²) remain uncertain. These passes took about 25 hours of
+  labelling, about 14,000 tile downloads in all and about 38 hours of joining.
 * **Leighton Moss** comes out at 12.7 km², against 9.8 km² on the EA flow grid: the
   reedbed is pumped and sluiced, which neither the DTM nor the open culvert data describe.
   Hawes Water SSSI (10.3 km² against the EA grid's 10.4 km²) and the other test sites

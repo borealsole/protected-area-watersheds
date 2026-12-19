@@ -11,11 +11,16 @@ Two sources:
   are points.
 * **OpenStreetMap** (ODbL; "© OpenStreetMap contributors"), read from the
   Overture Maps release: waterways tagged ``tunnel=culvert`` (or
-  ``tunnel=yes``/``flooded``), as lines through the structure.  Roads and
-  railways (with bridge flags) are read too, to test which watercourse
-  crossings are explained.
+  ``tunnel=yes``/``flooded``), as lines through the structure, and
+  waterways under road and rail bridges.  Roads, tracks, railways and
+  waterways are read too: where a watercourse crosses a road or railway and
+  no culvert or bridge is mapped near the crossing, a culvert is assumed
+  (:func:`crossing_culverts`).  Road length also gives the road density used
+  to find dense urban areas (``refine.road_density``).
 
-Both are fetched per window, one request at a time, and cached.
+Culverts are burned along their whole length, extended beyond each end, and
+cut below the lowest ground at their ends (:func:`burn_culverts`).  All of
+it is read from S3 once per region and cached.
 """
 
 from __future__ import annotations
