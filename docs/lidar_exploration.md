@@ -583,3 +583,35 @@ prototypes did not anticipate:
 
 If the river rule should be different (for example counting a channel within 25 m of the
 site edge), only the affected sites' own tiles and one redraw pass need rerunning.
+
+## OpenStreetMap ditches and drains at road-limited boundaries
+
+Before carving ditches and drains into the DTM, a check asked whether OSM `waterway=ditch`
+and `waterway=drain` lines cross the published boundaries where they follow a road. It
+used the road check of the published layers: 1,516 cut-off areas (counted once per layer)
+whose boundary with a watershed runs within 15 m of an OSM road or railway. Of these,
+244 have a mapped waterway flowing into the watershed across the road stretch, 418 have
+one crossing with unclear direction, and 854 follow a rural road with no waterway mapped.
+
+* **Ditches and drains already made up much of the first group.** The road check counted
+  every OSM waterway, so 103 of the 244 cut-off areas where water flows in across the road
+  stretch are crossed only by a ditch or drain. No area is crossed by both a ditch and a
+  stream. These are 56 distinct areas, 185 km² in all, cut off from 71 site watersheds
+  (62 of them over 10 km²). 22 areas are over 1 km² and 17 under 0.1 km².
+* **They run beside the road, not under it.** In 99 of the 103 the ditch crosses the
+  divide alongside the road without crossing it within 25 m, so the crossing culverts
+  (which already include ditches and drains) cannot reach them. Burning ditches and
+  drains along their length would.
+* **None in the other groups.** Ditches cross the boundary in 118 of the areas where the
+  direction is unclear, but never flowing in, and no ditch crosses a boundary that
+  follows a rural road with no waterway mapped.
+* **Largest areas:**
+  * Gibraltar Point, 36.9 km² across its SPA, Ramsar and SSSI;
+  * Misson Training Area and Hatfield Chase Ditches SSSIs, 17.3 km²;
+  * Shippea Hill SSSI, 13.4 km²;
+  * Holehaven Creek SSSI, 10.2 km²;
+  * Ouse Washes, 8.4 km² across all four layers;
+  * the Somerset Levels and the North Somerset moors, 5–7 km² each.
+
+  The 35 km² attributed to Cromford Canal SSSI (watershed 7.6 km²) comes from canal
+  feeders and should not be reconnected.
