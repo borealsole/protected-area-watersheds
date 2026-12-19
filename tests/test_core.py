@@ -708,3 +708,26 @@ def test_routed_mask_gives_undrawn_water_its_route(monkeypatch):
     assert out[25 - 19, 0:7].all()  # the undrawn channel upstream of the site joins it
     assert not out[22 - 19, 0:4].any()  # water draining away stays out
     assert (out & ~m).sum() == 7
+
+
+def test_assembly_leaves_open_sea_out_but_keeps_the_site():
+    import shapely
+
+    import protected_area_watersheds.refine as R
+
+    T = R.TILE
+    p50 = shapely.box(0, 0, 2 * T, T)  # 50 m watershed over two tiles
+    site = shapely.box(T + 100, 100, T + 300, 300)  # a site partly in the sea
+    piece = shapely.box(0, 0, T, T)  # the 1 m answer of tile (0, 0): all of it
+    sea = shapely.box(T - 500, 0, T, T)  # undrawn water along the tile's east edge
+    R._A.clear()
+    R._A.update(p50=[p50], sites=[site], parts={0: ([(0, 0)], [shapely.to_wkb(piece)])},
+                simplify=0.0, fallback=False, density=None, undrawn={(0, 0): sea})
+    try:
+        _, wkb, _, _ = R._assemble_site(0)
+    finally:
+        R._A.clear()
+    g = shapely.from_wkb(wkb)
+    assert g.contains(site)
+    assert not g.intersects(shapely.box(T - 400, 400, T - 100, T - 400))  # sea left out
+    assert abs(g.area - (2 * T * T - 500 * T)) < 1.0

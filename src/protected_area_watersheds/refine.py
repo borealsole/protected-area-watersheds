@@ -1026,6 +1026,11 @@ def _assemble_site(i: int) -> tuple[int, bytes, float, bool]:
     cores = shapely.union_all([shapely.box(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
                                for tx, ty in windows])
     pieces = shapely.union_all([g for g in shapely.from_wkb(wkbs) if not g.is_empty])
+    # Open sea is a route, not watershed (as at 50 m): undrawn water is left out
+    wet = [_A["undrawn"][w] for w in set(windows) if w in _A.get("undrawn", {})]
+    wet = shapely.union_all(wet) if wet else None
+    if wet is not None:
+        pieces = shapely.difference(pieces, wet)
     g = shapely.union_all([shapely.difference(p50, cores), pieces, site])
     seam, fell_back = 0.0, False
     if _A.get("fallback"):
@@ -1035,6 +1040,8 @@ def _assemble_site(i: int) -> tuple[int, bytes, float, bool]:
             g, fell_back = shapely.union(p50, site), True
     if not fell_back and _A.get("density") is not None:
         g = _fill_urban(g, p50)
+        if wet is not None:  # a tidal channel through a town is not an urban block
+            g = shapely.union(shapely.difference(g, wet), site)
     if _A["simplify"] > 0:
         # simplifying can cut corners off a small site; add it back
         g = shapely.union(shapely.simplify(g, _A["simplify"], preserve_topology=True), site)
@@ -1150,8 +1157,10 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
     log.info("%d pieces from %d windows for %d sites", sum(len(v[0]) for v in parts.values()),
              len(files), len(parts))
     dpath = rdir / "road_density_100m.npy"
+    wins = {w for ws, _ in parts.values() for w in ws}
     _A.update(p50=pub.geometry.values, sites=sites.geometry.values, parts=parts, simplify=simplify,
-              fallback=fallback, density=np.load(dpath, mmap_mode="r") if dpath.exists() else None)
+              fallback=fallback, density=np.load(dpath, mmap_mode="r") if dpath.exists() else None,
+              undrawn=undrawn_cores(workdir, wins))
     geoms = list(pub.geometry.values)
     if simplify > 0:
         rest = [i for i in range(len(pub)) if i not in parts]
@@ -1445,6 +1454,26 @@ def route_grids(workdir: Path) -> dict | None:
                        water=np.load(Path(workdir) / f"water_{tag}.npy", mmap_mode="r").reshape(-1),
                        d8=np.asarray(d8).reshape(-1), sea=np.asarray(sea).reshape(-1))
     return _RT if _RT["route"] is not None else None
+
+
+def undrawn_cores(workdir: Path, windows) -> dict:
+    """``{window: polygon}`` of the undrawn 50 m water cells in each window's core."""
+    rt = route_grids(Path(workdir))
+    out: dict = {}
+    if rt is None:
+        return out
+    for tx, ty in windows:
+        r0, c0 = GRID_N - (ty * TILE + TILE) // CELL, tx * TILE // CELL
+        n = TILE // CELL
+        if r0 < 0 or c0 < 0 or r0 + n > GRID_N or c0 + n > GRID_N:
+            continue
+        idx = ((np.arange(n)[:, None] + r0) * GRID_N + (np.arange(n)[None, :] + c0)).reshape(-1)
+        m = _undrawn(rt, idx).reshape(n, n)
+        if m.any():
+            tr = from_origin(tx * TILE, ty * TILE + TILE, CELL, CELL)
+            out[(tx, ty)] = shapely.union_all([shapely.geometry.shape(g) for g, v in features.shapes(
+                m.astype(np.uint8), mask=m, transform=tr) if v == 1])
+    return out
 
 
 def _undrawn(rt: dict, idx: np.ndarray) -> np.ndarray:
