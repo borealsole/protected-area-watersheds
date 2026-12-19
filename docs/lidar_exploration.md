@@ -657,3 +657,51 @@ in ways that depend on single ditch links, and on sluices and pumps the data do 
 describe. The carve here lowers every ditch cell by the same depth and ignores the
 direction OSM records for each ditch. A safer version would lower ditches progressively
 along their mapped direction, and only where they cross a divide near a road.
+
+### A safer carve: only roadside boundary crossings, sloped along the mapped direction
+
+The second test carved only ditches and drains that cross the published boundary within
+15 m of a road or railway. Each was carved from 60 m upstream to 150 m downstream of the
+crossing, sloping down along the direction mapped in OSM (from 0.3 m below the lowest
+ground at its upstream end, falling 2 mm per m). The script is
+[`scripts/experiments/ditch_carve_safe_test.py`](../scripts/experiments/ditch_carve_safe_test.py).
+It ran on the same ten sites and on the 22 largest roadside areas cut off where a ditch
+flows in, each run as a region covering the area plus 1.5 km.
+
+**On the ten ditch-rich sites, nothing moves between outfalls.** Kenn Church now loses
+0.5 km² (net −0.47 km², −1%) instead of 29.9 km². Puxton Moor gains 0.9 km² (+2.4%) and
+Adventurers' Land 0.1 km². The rest change by under 0.03 km²; four have no qualifying
+crossing at all.
+
+**But it reconnects little of the roadside cut-off land: about 3.5 km² of 185 km².**
+
+| Area cut off from | Area km² | Reconnected km² |
+|---|---|---|
+| Lugg and Hampton Meadows SSSI | 2.2 | 1.5 |
+| Bridgwater Bay SSSI | 1.7 | 1.1 |
+| Puxton Moor SSSI | 1.1 | 0.6 |
+| Humber Estuary SSSI | 4.0 | 0.2 |
+| Ouse Washes (SAC, SPA) | 8.4 | 0.1 |
+| Gibraltar Point, Misson Training Area, Shippea Hill, Kenn Church, Tickenham, Southlake Moor and the rest | 160 | under 0.02 each |
+
+Cromford Canal SSSI also gained 0.18 km² from canal feeders, which should not count. In
+three areas (Holehaven Creek, Somerset Levels & Moors, part of Ouse Washes), the rerun
+already joined the land without carving. Elsewhere the regional rerun reproduced the
+published boundary less well (intersection over union 0.44–0.74 for Gibraltar Point,
+Misson, Shippea Hill, Severn Estuary SSSI, Potterhanworth Wood and Stallode Wash), so
+those results are only indicative. The large areas are cut off at many points along the
+divide, not only where a ditch crosses next to a road.
+
+**Carving crossings that flow out also removes land.** About half the qualifying
+crossings flow out of the watershed. Carving them took 2.2 km² from Southlake Moor SSSI,
+0.8 km² from Severn Estuary SAC, 0.3 km² from each of Humber Estuary SAC and Humber
+Estuary SSSI, and 0.2 km² from Tickenham, Nailsea and Kenn Moors. Ouse Washes SAC
+gained 2.9 km² outside the target area. These moves follow the mapped ditch direction,
+so they may well be right, but they are still changes that need a check.
+
+**Conclusion.** The safer carve avoids the large block moves of carving every ditch, but
+it fixes only about 2% of the roadside cut-off land. Most of that land is held back by
+something other than a roadside ditch crossing. It does not justify a full rerun on its
+own. It could be applied to the few areas where it clearly helps (Lugg and Hampton
+Meadows, Bridgwater Bay, Puxton Moor) after those are checked on the ground or against
+the EA's flow data.
