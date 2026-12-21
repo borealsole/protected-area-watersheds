@@ -971,13 +971,22 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
             else:
                 time.sleep(5)
                 continue
+            deferred = False
             while not state["stop"]:
                 with lock:
                     cached = sum(1 for x in os.scandir(dl.dir) if x.name.endswith(".zip") or x.is_dir())
                     head = state["head"]
                 if cached < max_cached or first[t] <= head + 2 * workers or t in attempts:
                     break
+                # a retry is due: the windows at the head may be waiting for it, and they
+                # free the cache this tile waits for, so do it first (else neither moves)
+                if any(x[0] <= time.monotonic() for x in later):
+                    queue.appendleft(t)
+                    deferred = True
+                    break
                 time.sleep(2)
+            if deferred or state["stop"]:
+                continue
             try:
                 dl.fetch(t, index[t], land=None if isinstance(index[t], str) else _tile_land(workdir, t))
                 with lock:
