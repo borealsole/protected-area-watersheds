@@ -632,11 +632,11 @@ def test_dense_urban_block_enclosed_by_the_watershed_is_added():
 
     g = shapely.box(0, 0, 1000, 1000).difference(shapely.box(400, 400, 600, 600))
     p50 = shapely.box(0, 0, 1000, 1000)
-    n = R.GRID_N * R.CELL // R.DENSITY_CELL
-    R._A["density"] = np.full((n, n), 20.0, np.float32)
+    nr, nc = R.GRID_R * R.CELL // R.DENSITY_CELL, R.GRID_C * R.CELL // R.DENSITY_CELL
+    R._A["density"] = np.full((nr, nc), 20.0, np.float32)
     try:
         assert R._fill_urban(g, p50).area == p50.area
-        R._A["density"] = np.full((n, n), 5.0, np.float32)
+        R._A["density"] = np.full((nr, nc), 5.0, np.float32)
         assert R._fill_urban(g, p50).area == g.area
     finally:
         R._A.clear()
@@ -684,7 +684,8 @@ def test_routed_mask_gives_undrawn_water_its_route(monkeypatch):
 
     import protected_area_watersheds.refine as R
 
-    for k, v in {"GRID_N": 40, "CELL": 50, "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
+    for k, v in {"GRID_R": 40, "GRID_C": 40, "GRID_TOP": 2000, "GRID_TOPC": 40, "CELL": 50,
+                 "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
         monkeypatch.setattr(R, k, v)
     n = 40
     route = np.full(n * n, 6, np.uint8)  # land drains north, away from the water
@@ -731,3 +732,41 @@ def test_assembly_leaves_open_sea_out_but_keeps_the_site():
     assert g.contains(site)
     assert not g.intersects(shapely.box(T - 400, 400, T - 100, T - 400))  # sea left out
     assert abs(g.area - (2 * T * T - 500 * T)) < 1.0
+
+
+def test_routed_mask_on_an_offset_grid(monkeypatch):
+    """A grid whose bottom edge is not northing 0 (Scotland's) indexes rows from its top."""
+    import protected_area_watersheds.refine as R
+
+    for k, v in {"GRID_R": 40, "GRID_C": 30, "GRID_TOP": 3000, "GRID_TOPC": 60, "CELL": 50,
+                 "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
+        monkeypatch.setattr(R, k, v)
+    nr, nc = 40, 30
+    route = np.full(nr * nc, 6, np.uint8)
+    water = np.zeros(nr * nc, np.uint8)
+    sea = np.zeros(nr * nc, np.uint8)
+    d8 = np.zeros(nr * nc, np.uint8)
+    for c in range(9, 21):  # undrawn channel on row 25 draining east into the site
+        route[25 * nc + c], water[25 * nc + c], sea[25 * nc + c] = 0, 1, 1
+    rt = {"route": route, "water": water, "sea": sea, "d8": d8}
+    # rows 24-26 (northings 3000 - 27*50 .. 3000 - 24*50), columns 16-20
+    geom = shapely.box(16 * 50, 3000 - 27 * 50, 21 * 50, 3000 - 24 * 50)
+    key = (1, 3)  # window top northing 2000 + 50 -> row 19; columns 9-20
+    m = np.zeros((12, 12), bool)
+    out = R._routed_mask(key, geom, m, rt)
+    assert out[25 - 19].all() and out.sum() == 12  # the whole channel reaches the site
+
+
+def test_set_grid_reads_the_region(tmp_path):
+    import protected_area_watersheds.refine as R
+    from protected_area_watersheds.regions import write_region
+
+    write_region(tmp_path, "scotland")
+    try:
+        R.set_grid(tmp_path)
+        assert (R.GRID_TOP, R.GRID_R, R.GRID_C) == (1230000, 15000, 9800)
+        g = R._grid()
+        assert (g.nrows, g.ncols, g.ymin) == (15000, 9800, 480000.0)
+    finally:
+        R.set_grid(tmp_path / "england")  # no region.json: England
+    assert (R.GRID_TOP, R.GRID_R, R.GRID_C) == (700000, 14000, 14000)

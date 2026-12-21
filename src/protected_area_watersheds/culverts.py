@@ -1,6 +1,6 @@
-"""Experimental: open culvert data for 1 m DTM conditioning.
+"""Open culvert data for 1 m DTM conditioning.
 
-Two sources:
+Three sources:
 
 * **EA River Obstacles** (Open Government Licence; "© Environment Agency
   copyright and/or database right 2021"): an inventory of weirs, culverts,
@@ -9,6 +9,8 @@ Two sources:
   itself is licensed, not open, and is being replaced by OS MasterMap Water
   Network, so River Obstacles is the open route to its culverts.  Culverts
   are points.
+* **SEPA obstacles to fish passage** (Open Government Licence), in Scotland:
+  the culverts among them, as points, used like River Obstacles.
 * **OpenStreetMap** (ODbL; "© OpenStreetMap contributors"), read from the
   Overture Maps release: waterways tagged ``tunnel=culvert`` (or
   ``tunnel=yes``/``flooded``), as lines through the structure, and
@@ -38,6 +40,13 @@ import requests
 import shapely
 from pyproj import Transformer
 from rasterio import features
+
+from .regions import (  # noqa: F401 (re-exported)
+    ENGLAND_BBOX,
+    NORTH_BBOX,
+    Extract,
+    region_of,
+)
 
 log = logging.getLogger(__name__)
 
@@ -94,6 +103,22 @@ def river_obstacle_culverts(bbox, cache_dir: Path) -> gpd.GeoDataFrame:
             offset += 1000
         cache.write_text(json.dumps({"type": "FeatureCollection", "features": feats}))
     g = gpd.read_file(cache)
+    return g.set_crs(27700, allow_override=True) if len(g) else gpd.GeoDataFrame(geometry=[], crs=27700)
+
+
+SEPA_OBSTACLES = "https://map.sepa.org.uk/server/rest/services/Open/Hydrography/MapServer/5"
+SEPA_ATTRIBUTION = ("Obstacles to fish passage: © Scottish Environment Protection Agency and "
+                    "database right (OGL).")
+
+
+def sepa_culverts(cache_dir: Path) -> gpd.GeoDataFrame:
+    """Culverts among SEPA's obstacles to fish passage (points, BNG), all of Scotland: the
+    Scottish counterpart of River Obstacles."""
+    from .sources import download_arcgis
+
+    path = download_arcgis(SEPA_OBSTACLES, Path(cache_dir) / "sepa_obstacles_culverts.geojson",
+                           where="barrier_type = 'culvert'")
+    g = gpd.read_file(path)
     return g.set_crs(27700, allow_override=True) if len(g) else gpd.GeoDataFrame(geometry=[], crs=27700)
 
 
@@ -288,11 +313,8 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
     return lowered
 
 
-# --- England-wide extracts for the full 1 m run ---------------------------
+# --- extracts for the full 1 m run -----------------------------------------
 
-ENGLAND_BBOX = (82000, 5000, 656000, 658000)
-# the rest of the area that basins draining to English sites reach (southern Scotland)
-NORTH_BBOX = (82000, 658000, 656000, 700000)
 BRIDGE_BUFFER_M = 15.0
 
 
@@ -335,11 +357,20 @@ def england_extracts(cache_dir: Path) -> dict[str, Path]:
 
 
 def all_extracts(cache_dir: Path) -> list[dict[str, Path]]:
-    """The extracts for ``ENGLAND_BBOX`` and ``NORTH_BBOX``."""
-    return [extracts(cache_dir), extracts(cache_dir, NORTH_BBOX, "north")]
+    """The extracts of the region whose run ``cache_dir`` (``<workdir>/refine``) belongs to:
+    for England ``ENGLAND_BBOX`` and ``NORTH_BBOX`` (see :mod:`.regions`)."""
+    return [extracts(cache_dir, e.bbox, e.name, e) for e in region_of(Path(cache_dir).parent).extracts]
 
 
-def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") -> dict[str, Path]:
+def _clip(src: Path, dest: Path, bbox) -> Path:
+    """Write the features of GeoParquet ``src`` that intersect ``bbox`` to ``dest``."""
+    g = gpd.read_parquet(src)
+    g[g.intersects(shapely.box(*bbox))].to_parquet(dest)
+    return dest
+
+
+def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
+             spec: Extract | None = None) -> dict[str, Path]:
     """Fetch (once) the culvert and bridge data for ``bbox``.
 
     Writes three GeoParquet files (BNG) and returns their paths:
@@ -360,8 +391,17 @@ def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") -> dict[
              for k in ("ro_culverts", "osm_culverts", "osm_bridge_waterways")}
     if all(p.exists() for p in paths.values()):
         return paths
+    if spec is not None and spec.parent:
+        for k, p in paths.items():
+            if not p.exists():
+                _clip(cache_dir / f"{k}_{spec.parent}.parquet", p, bbox)
+        return paths
     to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
 
+    if not paths["ro_culverts"].exists() and spec is not None and spec.points == "sepa":
+        g = sepa_culverts(cache_dir)
+        g[["id", "barrier_type", "geometry"]].to_parquet(paths["ro_culverts"])
+        log.info("SEPA obstacles: %d culverts", len(g))
     if not paths["ro_culverts"].exists():
         g = river_obstacle_culverts(bbox, cache_dir)
         keep = [c for c in ("objectid", "ea_obstructid", "watercourse", "verification_status") if c in g]
@@ -428,7 +468,8 @@ CROSSING_HALF_M = 25.0      # a crossing culvert runs this far along the waterco
 CROSSING_CLEAR_M = 20.0     # no crossing culvert within this distance of a mapped culvert or bridge
 
 
-def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") -> dict[str, Path]:
+def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
+                     spec: Extract | None = None) -> dict[str, Path]:
     """Fetch (once) roads and railways, and OSM waterway lines that are not culverted, for ``bbox``.
 
     ``roads_<name>.parquet``: Overture transportation segments (BNG) of the classes in
@@ -440,6 +481,11 @@ def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") 
 
     cache_dir = Path(cache_dir)
     paths = {k: cache_dir / f"{k}_{name}.parquet" for k in ("roads", "waterways")}
+    if spec is not None and spec.parent:
+        for k, p in paths.items():
+            if not p.exists():
+                _clip(cache_dir / f"{k}_{spec.parent}.parquet", p, bbox)
+        return paths
     to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
     tr = lambda g: shapely.transform(g, lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1])))
     if not paths["roads"].exists():
@@ -470,7 +516,8 @@ def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england") 
     return paths
 
 
-def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, name: str = "england") -> Path:
+def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, name: str = "england",
+                      spec: Extract | None = None) -> Path:
     """Fetch (once) culverts where a mapped watercourse crosses a road or railway.
 
     A watercourse (an OSM waterway from :func:`network_extracts`, or an OS Open Rivers
@@ -488,8 +535,10 @@ def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, nam
     out = cache_dir / f"crossing_culverts_{name}.parquet"
     if out.exists():
         return out
-    net = network_extracts(cache_dir, bbox, name)
-    ex = extracts(cache_dir, bbox, name)
+    if spec is not None and spec.parent:
+        return _clip(cache_dir / f"crossing_culverts_{spec.parent}.parquet", out, bbox)
+    net = network_extracts(cache_dir, bbox, name, spec)
+    ex = extracts(cache_dir, bbox, name, spec)
     roads = gpd.read_parquet(net["roads"])
     rcls = np.where(roads.subtype.values == "rail", "rail", roads["class"].values)
     rg = roads.geometry.values
@@ -540,5 +589,9 @@ def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, nam
 
 
 def all_crossing_culverts(cache_dir: Path, rivers_gpkg: Path) -> list[Path]:
-    """:func:`crossing_culverts` for ``ENGLAND_BBOX`` and ``NORTH_BBOX``."""
-    return [crossing_culverts(cache_dir, rivers_gpkg), crossing_culverts(cache_dir, rivers_gpkg, NORTH_BBOX, "north")]
+    """:func:`crossing_culverts` for each extract of the region (see :func:`all_extracts`)."""
+    out = []
+    for e in region_of(Path(cache_dir).parent).extracts:
+        network_extracts(cache_dir, e.bbox, e.name, e)
+        out.append(crossing_culverts(cache_dir, rivers_gpkg, e.bbox, e.name, e))
+    return out

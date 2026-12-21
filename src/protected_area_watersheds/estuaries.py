@@ -3,8 +3,9 @@
 Estuaries are the Water Framework Directive transitional water bodies
 (estuaries and tidal rivers) of the Environment Agency (England) and Natural
 Resources Wales (for cross-border and Welsh estuaries such as the Dee and the
-Severn), excluding saline lagoons, which are not estuaries.  River water is
-followed down them to the sea.
+Severn), or, for the Scottish run, of the Environment Agency and the Scottish
+Environment Protection Agency, excluding saline lagoons, which are not
+estuaries.  River water is followed down them to the sea.
 """
 
 from __future__ import annotations
@@ -17,7 +18,14 @@ import geopandas as gpd
 import pandas as pd
 import shapely
 
-from .sources import EA_ATTRIBUTION, NRW_ATTRIBUTION, download_file, download_wfs
+from .sources import (
+    EA_ATTRIBUTION,
+    NRW_ATTRIBUTION,
+    SEPA_ATTRIBUTION,
+    download_arcgis,
+    download_file,
+    download_wfs,
+)
 
 # Environment Agency: WFD Transitional and Coastal Water Bodies Cycle 4
 # Classification 2025 (Full Resolution), the GeoPackage download listed on
@@ -53,27 +61,38 @@ NRW_TRANSITIONAL = WfsLayer(
     "https://datamap.gov.wales/layers/geonode:nrw_wfd_transitional_c3_baseline_classification",
 )
 
+# Scottish Environment Protection Agency: WFD estuary (transitional) and coastal water
+# bodies, SEPA's open Hydrography map service.  Open Government Licence.
+SEPA_HYDROGRAPHY = "https://map.sepa.org.uk/server/rest/services/Open/Hydrography/MapServer"
+SEPA_ESTUARIES = WfsLayer("sepa_wfd_estuaries", "Water Framework Directive estuary water bodies",
+                          f"{SEPA_HYDROGRAPHY}/1", "", "https://www.sepa.org.uk/environment/environmental-data/")
+SEPA_LAGOON_TYPOLOGY = "TW6"
+
 ATTRIBUTIONS = (EA_ATTRIBUTION, NRW_ATTRIBUTION)
+SCOTLAND_ATTRIBUTIONS = (EA_ATTRIBUTION, SEPA_ATTRIBUTION)
 
 
-
-def download_estuaries(dest_dir: Path) -> dict[str, Path]:
-    """Download both estuary layers (cached in ``dest_dir``)."""
-    return {
-        "ea": download_file(EA_TRAC_URL, dest_dir / f"{EA_TRAC_FILE}.zip"),
-        "nrw": download_wfs(NRW_TRANSITIONAL.url, NRW_TRANSITIONAL.type_name,
-                            dest_dir / f"{NRW_TRANSITIONAL.key}.geojson"),
-    }
+def download_estuaries(dest_dir: Path, region: str = "england") -> dict[str, Path]:
+    """Download the estuary layers of a region's run (cached in ``dest_dir``): the EA's and
+    NRW's, or for Scotland the EA's and SEPA's."""
+    out = {"ea": download_file(EA_TRAC_URL, dest_dir / f"{EA_TRAC_FILE}.zip")}
+    if region == "scotland":
+        out["sepa"] = download_arcgis(SEPA_ESTUARIES.url, dest_dir / f"{SEPA_ESTUARIES.key}.geojson")
+    else:
+        out["nrw"] = download_wfs(NRW_TRANSITIONAL.url, NRW_TRANSITIONAL.type_name,
+                                  dest_dir / f"{NRW_TRANSITIONAL.key}.geojson")
+    return out
 
 
 def sources_text(files: dict[str, Path]) -> str:
     """Source description, with retrieval times, for output metadata."""
-    return (
-        f"{EA_TRAC_TITLE}, Environment Agency, {EA_TRAC_PAGE} "
-        f"(retrieved {_retrieved(files['ea'])}); {NRW_TRANSITIONAL.title}, Natural Resources "
-        f"Wales, {NRW_TRANSITIONAL.landing_page} (retrieved {_retrieved(files['nrw'])}). "
-        "Transitional water bodies other than lagoons."
-    )
+    other = (f"{SEPA_ESTUARIES.title}, Scottish Environment Protection Agency, "
+             f"{SEPA_ESTUARIES.url} (retrieved {_retrieved(files['sepa'])})" if "sepa" in files else
+             f"{NRW_TRANSITIONAL.title}, Natural Resources Wales, {NRW_TRANSITIONAL.landing_page} "
+             f"(retrieved {_retrieved(files['nrw'])})")
+    return (f"{EA_TRAC_TITLE}, Environment Agency, {EA_TRAC_PAGE} "
+            f"(retrieved {_retrieved(files['ea'])}); {other}. "
+            "Transitional water bodies other than lagoons.")
 
 
 def _retrieved(path: Path) -> str:
@@ -107,6 +126,12 @@ def load_estuaries(files: dict[str, Path]) -> gpd.GeoDataFrame:
                   & ~nrw["wb_name"].str.contains("lagoon", case=False, na=False)]
         nrw = nrw.rename(columns={"wbid": "wb_id", "wb_name": "name"})[["wb_id", "name", "geometry"]]
         parts.append(nrw[~nrw.wb_id.isin(ea.wb_id)])
+    if "sepa" in files:
+        sepa = gpd.read_file(files["sepa"]).set_crs(27700, allow_override=True)
+        sepa = sepa[(sepa["coastal_typology"].fillna("") != SEPA_LAGOON_TYPOLOGY)
+                    & ~sepa["water_body_name"].str.contains("lagoon", case=False, na=False)]
+        sepa = sepa.assign(wb_id="SEPA" + sepa["wb_id"].astype(str), name=sepa["water_body_name"])
+        parts.append(sepa[["wb_id", "name", "geometry"]])
     out = gpd.GeoDataFrame(pd.concat(parts, ignore_index=True), crs=27700)
     out["name"] = [str(n).strip().title() for n in out["name"]]
     out["geometry"] = shapely.make_valid(out.geometry.values)

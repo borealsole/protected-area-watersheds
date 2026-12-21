@@ -28,12 +28,22 @@ NRW_ATTRIBUTION = (
     "All rights Reserved. Contains Ordnance Survey Data. Ordnance Survey Licence number "
     "AC0000849444. Crown Copyright and Database Right."
 )
+NATURESCOT_ATTRIBUTION = (
+    "Contains NatureScot information licensed under the Open Government Licence v3.0. "
+    "Contains Ordnance Survey data © Crown copyright and database right {year}."
+)
+SEPA_ATTRIBUTION = (
+    "Contains SEPA data © Scottish Environment Protection Agency and database right {year}. "
+    "All rights reserved. Contains OS data © Crown copyright and database right {year}."
+)
 OGL = "Open Government Licence v3.0 (https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/)"
 
 
 @dataclass(frozen=True)
 class SiteDataset:
-    """A Natural England protected-site layer on the Defra Data Services Platform."""
+    """A protected-site layer: Natural England's on the Defra Data Services Platform (OGC
+    API), Natural Resources Wales' on DataMapWales (WFS) or NatureScot's on ArcGIS Online
+    (feature service)."""
 
     key: str
     designation: str
@@ -47,9 +57,19 @@ class SiteDataset:
     # (checked against the live pages: ref_code points to the wrong site or none).
     link_field: str = ""
     link_prefix: str = ""
+    # Wales and Scotland: where the layer is served from, and the site page template
+    service: str = "ogc"  # ogc (Defra DSP), wfs or arcgis
+    url: str = ""  # WFS endpoint, or ArcGIS feature layer
+    type_name: str = ""  # WFS type name
+    page: str = ""  # landing page of the dataset
+    link_template: str = ""  # site page, with {code}
+    publisher: str = "Natural England"
 
     def ne_url(self, link_code: str) -> str:
-        """Natural England Designated Sites View page for a site."""
+        """The site's page: Natural England's Designated Sites View in England, NatureScot's
+        SiteLink in Scotland, JNCC's SAC pages for Welsh SACs."""
+        if self.link_template:
+            return self.link_template.format(code=link_code)
         return f"{NE_SITE_URL}{self.link_prefix}{link_code}"
 
     @property
@@ -58,7 +78,7 @@ class SiteDataset:
 
     @property
     def landing_page(self) -> str:
-        return f"https://environment.data.gov.uk/dataset/{self.uuid}"
+        return self.page or f"https://environment.data.gov.uk/dataset/{self.uuid}"
 
 
 SITE_DATASETS: dict[str, SiteDataset] = {
@@ -107,6 +127,52 @@ SITE_DATASETS: dict[str, SiteDataset] = {
         ),
     ]
 }
+
+
+DATAMAP_WALES = "https://datamap.gov.wales/geoserver/ows"
+JNCC_SAC_URL = "https://sac.jncc.gov.uk/site/{code}"
+
+
+def _nrw(key, designation, plural, layer, code, name, link=""):
+    return SiteDataset(key, designation, "", "", code, name, plural, link, service="wfs",
+                       url=DATAMAP_WALES, type_name=f"inspire-nrw:{layer}",
+                       page=f"https://datamap.gov.wales/layers/inspire-nrw:{layer}",
+                       link_template=JNCC_SAC_URL if link else "", publisher="Natural Resources Wales")
+
+
+WALES_SITE_DATASETS: dict[str, SiteDataset] = {d.key: d for d in [
+    _nrw("spa", "Special Protection Area", "Special Protection Areas", "NRW_SPA", "SPA_code", "SPA_Name"),
+    _nrw("sac", "Special Area of Conservation", "Special Areas of Conservation", "NRW_SAC",
+         "Site_code", "SAC_name", "Site_code"),
+    _nrw("ramsar", "Ramsar site", "Ramsar sites", "NRW_RAMSAR", "RAM_code", "RAM_name"),
+    _nrw("sssi", "Site of Special Scientific Interest", "Sites of Special Scientific Interest",
+         "NRW_SSSI", "sssi_id", "sssi_name"),
+]}
+
+NATURESCOT_FS = "https://services1.arcgis.com/LM9GyVFsughzHdbO/arcgis/rest/services"
+SITELINK_URL = "https://sitelink.nature.scot/site/{code}"
+
+
+def _ns(key, designation, plural, service, code, item):
+    return SiteDataset(key, designation, "", "", code, "NAME", plural, "PA_CODE", service="arcgis",
+                       url=f"{NATURESCOT_FS}/{service}/FeatureServer/0",
+                       page=f"https://opendata.nature.scot/datasets/{item}",
+                       link_template=SITELINK_URL, publisher="NatureScot")
+
+
+SCOTLAND_SITE_DATASETS: dict[str, SiteDataset] = {d.key: d for d in [
+    _ns("spa", "Special Protection Area", "Special Protection Areas", "Special_Protection_Areas",
+        "EUROPEAN_CODE", "snh::special-protection-areas"),
+    _ns("sac", "Special Area of Conservation", "Special Areas of Conservation",
+        "Special_Areas_of_Conservation", "EUROPEAN_CODE", "snh::special-areas-of-conservation"),
+    _ns("ramsar", "Ramsar site", "Ramsar sites", "RAMSAR_Wetlands_of_International_Importance",
+        "EUROPEAN_CODE", "snh::ramsar-wetlands-of-international-importance"),
+    _ns("sssi", "Site of Special Scientific Interest", "Sites of Special Scientific Interest",
+        "Sites_of_Special_Scientific_Interest", "PA_CODE", "snh::sites-of-special-scientific-interest"),
+]}
+
+REGION_SITE_DATASETS: dict[str, dict[str, SiteDataset]] = {
+    "england": SITE_DATASETS, "wales": WALES_SITE_DATASETS, "scotland": SCOTLAND_SITE_DATASETS}
 
 
 @dataclass(frozen=True)
@@ -175,14 +241,18 @@ def download_os_product(prod: OSProduct, dest_dir: Path) -> Path:
 def download_sites(ds: SiteDataset, dest_dir: Path, page_size: int = 1000) -> Path:
     """Download all features of a site layer as GeoJSON in British National Grid.
 
-    Pages through the OGC API Features endpoint and writes one
-    FeatureCollection.  Returns the path of the GeoJSON file.
+    Pages through the OGC API Features endpoint (or the WFS or ArcGIS feature service)
+    and writes one FeatureCollection.  Returns the path of the GeoJSON file.
     """
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"{ds.key}.geojson"
     if dest.exists():
         log.info("%s already downloaded", dest.name)
         return dest
+    if ds.service == "wfs":
+        return download_wfs(ds.url, ds.type_name, dest)
+    if ds.service == "arcgis":
+        return download_arcgis(ds.url, dest)
     features: list = []
     start = 0
     total = None
@@ -233,6 +303,38 @@ def download_wfs(url: str, type_name: str, dest: Path) -> Path:
     if not fc.get("features"):
         raise IOError(f"{type_name}: no features returned")
     fc["retrieved"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    tmp = dest.with_suffix(".part")
+    tmp.write_text(json.dumps(fc))
+    tmp.replace(dest)
+    return dest
+
+
+def download_arcgis(layer_url: str, dest: Path, where: str = "1=1", page_size: int = 1000) -> Path:
+    """Download all features of an ArcGIS feature or map service layer as GeoJSON in
+    British National Grid, paging by record offset."""
+    if dest.exists():
+        log.info("%s already downloaded", dest.name)
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    total = _get(f"{layer_url}/query", params={"where": where, "returnCountOnly": "true",
+                                                "f": "json"}).json()["count"]
+    features: list = []
+    while len(features) < total:
+        page = _get(f"{layer_url}/query", params={
+            "where": where, "outFields": "*", "outSR": "27700", "f": "geojson",
+            "orderByFields": "OBJECTID", "resultOffset": len(features),
+            "resultRecordCount": page_size}).json()
+        got = page.get("features") or []
+        if not got:
+            break
+        features.extend(got)
+        log.info("%s: %d / %d features", dest.stem, len(features), total)
+        time.sleep(1.0)
+    if len(features) != total:
+        raise IOError(f"{layer_url}: expected {total} features, got {len(features)}")
+    fc = {"type": "FeatureCollection",
+          "crs": {"type": "name", "properties": {"name": "urn:ogc:def:crs:EPSG::27700"}},
+          "features": features, "retrieved": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     tmp = dest.with_suffix(".part")
     tmp.write_text(json.dumps(fc))
     tmp.replace(dest)

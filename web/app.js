@@ -1,6 +1,8 @@
 /* Protected area watersheds – interactive map.
- * Data: data/index.json (attributes, bounding boxes) and data/tiles/<designation>/{z}/{x}/{y}.mvt
+ * Data: data/index.json (attributes, bounding boxes) and data/tiles/<country>/<designation>/{z}/{x}/{y}.mvt
  * (vector layers "ws" = watersheds and "site" = site boundaries, property "c" = site code).
+ * Each country's designation is its own layer ("england-sssi", "wales-sac", ...); the country
+ * toggle chooses which countries' layers are shown and queried.
  * All data-derived text is inserted with textContent, never as HTML. */
 (() => {
   "use strict";
@@ -9,7 +11,7 @@
     light: "https://tiles.openfreemap.org/styles/positron",
     dark: "https://tiles.openfreemap.org/styles/dark",
   };
-  const ENGLAND = [[-6.5, 49.85], [2.1, 55.85]];
+  const GB = [[-8.7, 49.85], [2.1, 60.9]];
   const PRECISE_ZOOM = 9;
 
   const $ = (id) => document.getElementById(id);
@@ -25,19 +27,25 @@
   const fmtKm2 = (v) => nf(v, v < 10 ? 2 : v < 1000 ? 1 : 0);
   const fmtHa = (v) => nf(v, v < 10 ? 2 : v < 1000 ? 1 : 0);
 
-  const state = { active: "sssi", showAll: false, selected: null, marker: null, designations: [], byKey: {} };
+  // country: "all" or a country key; active: the designation key shown (spa, sac, ramsar, sssi)
+  const state = { country: "all", active: "sssi", showAll: false, selected: null, marker: null,
+    layers: [], byId: {}, countries: [], keys: [] };
 
   /* ---------- data ---------- */
   async function loadIndex() {
     const res = await fetch("data/index.json");
     if (!res.ok) throw new Error(`index.json: HTTP ${res.status}`);
     const idx = await res.json();
+    state.countries = idx.countries;
+    const cname = Object.fromEntries(idx.countries.map((c) => [c.key, c.name]));
     for (const d of idx.designations) {
       const f = Object.fromEntries(d.fields.map((k, i) => [k, i]));
+      d.countryName = cname[d.country];
       d.rows = d.sites.map((r) => ({
-        d: d.key, code: r[f.code], name: r[f.name], siteHa: r[f.site_ha], wsKm2: r[f.ws_km2],
+        d: d.id, code: r[f.code], name: r[f.name], siteHa: r[f.site_ha], wsKm2: r[f.ws_km2],
         viaSea: r[f.via_sea], clipped: r[f.clipped], wsBbox: r[f.ws_bbox], siteBbox: r[f.site_bbox],
-        neUrl: idx.ne_url + encodeURIComponent(r[f.ne_code]),
+        link: d.link && r[f.link_code] !== null ? d.link.prefix + encodeURIComponent(r[f.link_code]) : null,
+        linkText: d.link ? d.link.text : null,
         estuaries: f.estuaries === undefined ? "" : r[f.estuaries],
         coastal: f.coastal_waters === undefined ? "" : r[f.coastal_waters],
       }));
@@ -46,53 +54,87 @@
       // data extent: no tile requests outside it
       d.extent = d.rows.reduce((e, r) => [Math.min(e[0], r.wsBbox[0]), Math.min(e[1], r.wsBbox[1]),
         Math.max(e[2], r.wsBbox[2]), Math.max(e[3], r.wsBbox[3])], [180, 90, -180, -90]);
-      state.byKey[d.key] = d;
+      state.byId[d.id] = d;
+      if (!state.keys.some((k) => k.key === d.key)) state.keys.push({ key: d.key, short: d.short, label: d.label });
     }
-    state.designations = idx.designations;
+    state.layers = idx.designations;
   }
   const colour = (key) => css(`--${key}`);
+  const shown = (d) => state.country === "all" || d.country === state.country;
+  const keyOf = (id) => state.byId[id].key;
+
+  /* ---------- panel: countries ---------- */
+  function renderCountries() {
+    const box = $("countries");
+    box.replaceChildren();
+    for (const c of [{ key: "all", name: "All" }, ...state.countries]) {
+      const b = el("button", "tab country", c.name);
+      b.type = "button";
+      b.dataset.key = c.key;
+      b.setAttribute("aria-pressed", String(c.key === state.country));
+      b.addEventListener("click", () => setCountry(c.key, { fit: true }));
+      box.append(b);
+    }
+  }
+
+  function countryExtent(key) {
+    const ls = state.layers.filter((d) => key === "all" || d.country === key);
+    return ls.reduce((e, d) => [Math.min(e[0], d.extent[0]), Math.min(e[1], d.extent[1]),
+      Math.max(e[2], d.extent[2]), Math.max(e[3], d.extent[3])], [180, 90, -180, -90]);
+  }
+
+  function setCountry(key, { fit = false } = {}) {
+    state.country = key;
+    for (const b of $("countries").children) b.setAttribute("aria-pressed", String(b.dataset.key === key));
+    if (state.selected && !shown(state.byId[state.selected.d])) select(null);
+    renderTabs();
+    applyVisibility();
+    if (fit && map) map.fitBounds(key === "all" ? GB : bboxBounds(countryExtent(key)), { padding: 20, duration: 600 });
+  }
 
   /* ---------- panel: tabs ---------- */
   function renderTabs() {
     const tabs = $("tabs");
     tabs.replaceChildren();
-    for (const d of state.designations) {
+    for (const k of state.keys) {
       const b = el("button", "tab");
       b.type = "button";
-      b.dataset.key = d.key;
-      b.title = d.label;
-      b.setAttribute("aria-pressed", String(d.key === state.active));
+      b.dataset.key = k.key;
+      b.title = k.label;
+      b.setAttribute("aria-pressed", String(k.key === state.active));
       const name = el("span", "name");
       const sw = el("span", "swatch");
-      sw.style.setProperty("--c", `var(--${d.key})`);
-      name.append(sw, document.createTextNode(d.short));
-      b.append(name, el("span", "count", d.rows.length.toLocaleString("en-GB")));
-      b.addEventListener("click", () => setActive(d.key));
+      sw.style.setProperty("--c", `var(--${k.key})`);
+      name.append(sw, document.createTextNode(k.short));
+      const n = state.layers.filter((d) => d.key === k.key && shown(d)).reduce((a, d) => a + d.rows.length, 0);
+      b.append(name, el("span", "count", n.toLocaleString("en-GB")));
+      b.addEventListener("click", () => setActive(k.key));
       tabs.append(b);
     }
-    $("show-all-label").textContent = `${state.byKey[state.active].short} watersheds`;
+    $("show-all-label").textContent = `${shortOf(state.active)} watersheds`;
   }
+  const shortOf = (key) => state.keys.find((k) => k.key === key).short;
 
   /* ---------- panel: downloads ---------- */
   const fmtBytes = (b) => `${nf(b / 1e6, b < 1e7 ? 1 : 0)} MB`;
   function renderDownloads() {
     const tbody = $("dl-rows");
     tbody.replaceChildren();
-    for (const d of state.designations) {
+    for (const d of state.layers) {
       const tr = el("tr");
       const th = el("th", null);
       th.scope = "row";
       const badge = el("span", "badge", d.short);
       badge.style.setProperty("--c", `var(--${d.key})`);
-      badge.title = d.label;
-      th.append(badge);
+      badge.title = `${d.label}, ${d.countryName}`;
+      th.append(badge, " ", el("span", "country-name", d.countryName));
       tr.append(th);
       for (const f of d.downloads || []) {
         const td = el("td");
         const a = el("a", "btn dl", f.format);
         a.href = f.href;
         a.setAttribute("download", "");
-        a.title = `${d.label} watersheds, ${f.format}, ${fmtBytes(f.bytes)}`;
+        a.title = `${d.label} watersheds (${d.countryName}), ${f.format}, ${fmtBytes(f.bytes)}`;
         td.append(a, el("span", "size", fmtBytes(f.bytes)));
         tr.append(td);
       }
@@ -103,7 +145,7 @@
   function setActive(key) {
     state.active = key;
     for (const b of $("tabs").children) b.setAttribute("aria-pressed", String(b.dataset.key === key));
-    $("show-all-label").textContent = `${state.byKey[key].short} watersheds`;
+    $("show-all-label").textContent = `${shortOf(key)} watersheds`;
     applyVisibility();
   }
 
@@ -139,8 +181,8 @@
     const firstSymbol = (style.layers || []).find((l) => l.type === "symbol");
     const before = firstSymbol ? firstSymbol.id : undefined;
     const ink = css("--ink");
-    for (const d of state.designations) {
-      const k = d.key, ids = layerIds(k), c = colour(k);
+    for (const d of state.layers) {
+      const k = d.id, ids = layerIds(k), c = colour(d.key);
       if (!map.getSource(k)) {
         map.addSource(k, {
           type: "vector",
@@ -175,20 +217,23 @@
   }
 
   function applyVisibility() {
-    if (!map || !map.getLayer(layerIds(state.designations[0].key).site)) return;
-    for (const d of state.designations) {
-      const ids = layerIds(d.key), on = d.key === state.active;
+    if (!map || !map.getLayer(layerIds(state.layers[0].id).site)) return;
+    for (const d of state.layers) {
+      const ids = layerIds(d.id), vis = shown(d), on = vis && d.key === state.active;
       map.setLayoutProperty(ids.site, "visibility", on ? "visible" : "none");
       map.setLayoutProperty(ids.siteLine, "visibility", on ? "visible" : "none");
       map.setLayoutProperty(ids.wsAll, "visibility", on && state.showAll ? "visible" : "none");
+      // hidden countries are not queried for "what drains here"
+      map.setLayoutProperty(ids.wsHit, "visibility", vis ? "visible" : "none");
+      map.setLayoutProperty(ids.siteHit, "visibility", vis ? "visible" : "none");
     }
   }
 
   function applySelection() {
-    if (!map || !map.getLayer(layerIds(state.designations[0].key).wsSel)) return;
-    for (const d of state.designations) {
-      const ids = layerIds(d.key);
-      const f = state.selected && state.selected.d === d.key ? ["==", ["get", "c"], state.selected.code] : NONE;
+    if (!map || !map.getLayer(layerIds(state.layers[0].id).wsSel)) return;
+    for (const d of state.layers) {
+      const ids = layerIds(d.id);
+      const f = state.selected && state.selected.d === d.id ? ["==", ["get", "c"], state.selected.code] : NONE;
       map.setFilter(ids.wsSel, f);
       map.setFilter(ids.wsSelLine, f);
       map.setFilter(ids.siteSel, f);
@@ -199,9 +244,11 @@
   function select(row, { fit = true, updateHash = true } = {}) {
     state.selected = row;
     if (row) {
-      if (row.d !== state.active) setActive(row.d);
+      const d = state.byId[row.d];
+      if (!shown(d)) setCountry(d.country);
+      if (d.key !== state.active) setActive(d.key);
       if (fit && map) map.fitBounds(bboxBounds(row.wsBbox), { padding: 40, maxZoom: 13, duration: 700 });
-      if (updateHash) history.replaceState(null, "", `#${row.d}/${encodeURIComponent(row.code)}`);
+      if (updateHash) history.replaceState(null, "", `#${d.country}/${d.key}/${encodeURIComponent(row.code)}`);
     } else if (updateHash) {
       history.replaceState(null, "", location.pathname + location.search);
     }
@@ -212,11 +259,11 @@
   }
   const bboxBounds = (b) => [[b[0], b[1]], [b[2], b[3]]];
 
-  function badge(key) {
-    const d = state.byKey[key];
+  function badge(id) {
+    const d = state.byId[id];
     const b = el("span", "badge", d.short);
-    b.style.setProperty("--c", `var(--${key})`);
-    b.title = d.label;
+    b.style.setProperty("--c", `var(--${d.key})`);
+    b.title = `${d.label}, ${d.countryName}`;
     return b;
   }
 
@@ -229,8 +276,9 @@
   }
 
   function siteLink(row) {
-    // Natural England Designated Sites View page (SSSIs use their DSV code, not ref_code)
-    return { href: row.neUrl, text: "Natural England record" };
+    // the site's page: Natural England's Designated Sites View (SSSIs use their DSV code, not
+    // ref_code), NatureScot's SiteLink, or JNCC's page for Welsh SACs
+    return row.link ? { href: row.link, text: row.linkText } : null;
   }
 
   function renderSelected() {
@@ -241,7 +289,8 @@
     if (!row) return;
     const title = el("div", "card-title");
     title.append(el("h2", null, row.name), badge(row.d));
-    box.append(title, el("p", "code", `${state.byKey[row.d].singular} · ${row.code}`));
+    const layer = state.byId[row.d];
+    box.append(title, el("p", "code", `${layer.singular} · ${layer.countryName} · ${row.code}`));
 
     const stats = el("dl", "stats");
     stats.append(statBox("Watershed", fmtKm2(row.wsKm2), "km²"), statBox("Site", fmtHa(row.siteHa), "ha"));
@@ -300,10 +349,11 @@
   /* ---------- "what drains here" ---------- */
   function drainsHere(e) {
     const ws = new Map(), inside = new Set();
-    const layersWs = state.designations.map((d) => layerIds(d.key).wsHit);
-    const layersSite = state.designations.map((d) => layerIds(d.key).siteHit);
+    const vis = state.layers.filter(shown);
+    const layersWs = vis.map((d) => layerIds(d.id).wsHit);
+    const layersSite = vis.map((d) => layerIds(d.id).siteHit);
     for (const f of map.queryRenderedFeatures(e.point, { layers: layersWs })) {
-      const row = state.byKey[f.source].byCode.get(f.properties.c);
+      const row = state.byId[f.source].byCode.get(f.properties.c);
       if (row) ws.set(`${row.d}/${row.code}`, row);
     }
     for (const f of map.queryRenderedFeatures(e.point, { layers: layersSite })) inside.add(`${f.source}/${f.properties.c}`);
@@ -316,7 +366,7 @@
     box.hidden = false;
     $("hint").hidden = true;
     const rows = [...ws.values()].sort((a, b) => a.wsKm2 - b.wsKm2);
-    const counts = state.designations.map((d) => [d.short, rows.filter((r) => r.d === d.key).length]).filter(([, n]) => n);
+    const counts = state.keys.map((k) => [k.short, rows.filter((r) => keyOf(r.d) === k.key).length]).filter(([, n]) => n);
     box.append(el("h2", null, rows.length
       ? `This point drains into ${rows.length} protected site${rows.length === 1 ? "" : "s"}`
       : "This point drains into no protected site"));
@@ -355,10 +405,11 @@
       list.replaceChildren();
       if (q.length < 2) return close();
       const scored = [];
-      for (const d of state.designations) for (const r of d.rows) {
+      for (const d of state.layers) for (const r of d.rows) {
         const i = r.search.indexOf(q);
         if (i < 0) continue;
-        const score = (i === 0 ? 0 : r.search[i - 1] === " " ? 1 : 2) + (r.d === state.active ? 0 : 0.5);
+        const score = (i === 0 ? 0 : r.search[i - 1] === " " ? 1 : 2) + (d.key === state.active ? 0 : 0.5)
+          + (shown(d) ? 0 : 0.25);
         scored.push([score, r]);
       }
       scored.sort((a, b) => a[0] - b[0] || a[1].name.localeCompare(b[1].name));
@@ -368,7 +419,8 @@
         const li = el("li");
         li.id = `opt-${i}`;
         li.setAttribute("role", "option");
-        li.append(badge(r.d), el("span", "nm", r.name), el("span", "area", r.code));
+        li.append(badge(r.d), el("span", "nm", r.name),
+          el("span", "area", state.country === "all" ? state.byId[r.d].countryName : r.code));
         li.addEventListener("mousedown", (ev) => { ev.preventDefault(); choose(r); });
         list.append(li);
       });
@@ -390,14 +442,11 @@
   function setupHover() {
     const tip = $("tooltip");
     map.on("mousemove", (e) => {
-      const ids = layerIds(state.active);
-      if (!map.getLayer(ids.site)) return;
-      const f = map.queryRenderedFeatures(e.point, { layers: [ids.site] })[0];
-      const row = f && state.byKey[state.active].byCode.get(f.properties.c);
+      const row = activeSiteAt(e.point);
       map.getCanvas().style.cursor = row ? "pointer" : "";
       if (!row) { tip.hidden = true; return; }
       tip.replaceChildren(el("div", "tt-name", row.name),
-        el("div", "tt-sub", `${state.byKey[row.d].short} · watershed ${fmtKm2(row.wsKm2)} km²`));
+        el("div", "tt-sub", `${state.byId[row.d].short} · watershed ${fmtKm2(row.wsKm2)} km²`));
       tip.hidden = false;
       const { width, height } = map.getContainer().getBoundingClientRect();
       const x = Math.min(e.point.x + 14, width - tip.offsetWidth - 8);
@@ -407,10 +456,21 @@
     map.getCanvas().addEventListener("mouseleave", () => { tip.hidden = true; });
   }
 
+  // the shown site (of the active designation) under a point, if any
+  function activeSiteAt(point) {
+    const ls = state.layers.filter((d) => shown(d) && d.key === state.active && map.getLayer(layerIds(d.id).site));
+    if (!ls.length) return null;
+    const f = map.queryRenderedFeatures(point, { layers: ls.map((d) => layerIds(d.id).site) })[0];
+    return f ? state.byId[f.source].byCode.get(f.properties.c) : null;
+  }
+
   function fromHash() {
-    const m = location.hash.match(/^#(spa|sac|ramsar|sssi)\/(.+)$/);
+    // #<country>/<designation>/<code>; links from before Wales and Scotland were added
+    // (#<designation>/<code>) are England's
+    const m = location.hash.match(/^#(?:(england|wales|scotland)\/)?(spa|sac|ramsar|sssi)\/(.+)$/);
     if (!m) return null;
-    return state.byKey[m[1]] && state.byKey[m[1]].byCode.get(decodeURIComponent(m[2]));
+    const d = state.byId[`${m[1] || "england"}-${m[2]}`];
+    return d && d.byCode.get(decodeURIComponent(m[3]));
   }
 
   function showStatus(msg) {
@@ -423,21 +483,23 @@
   async function main() {
     showStatus("Loading…");
     const [style] = await Promise.all([baseStyle(), loadIndex()]);
+    renderCountries();
     renderTabs();
     renderDownloads();
     setupSearch();
     map = new maplibregl.Map({
-      container: "map", style, bounds: ENGLAND, fitBoundsOptions: { padding: 20 },
-      attributionControl: false, maxBounds: [[-12, 48], [6, 60]], dragRotate: false,
+      container: "map", style, bounds: GB, fitBoundsOptions: { padding: 20 },
+      attributionControl: false, maxBounds: [[-16, 47], [8, 63]], dragRotate: false,
     });
     map.touchZoomRotate.disableRotation();
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-right");
     map.addControl(new maplibregl.AttributionControl({
       compact: true,
-      customAttribution: "© Natural England copyright. Contains OS data © Crown copyright and database right 2026. " +
-        "Estuaries and coastal waters: © Environment Agency and Natural Resources Wales. " +
-        "1 m boundaries: EA LIDAR Composite DTM, EA National LIDAR Programme, Welsh Government LiDAR, Scottish Public Sector LiDAR; culverts, bridges, roads, railways and waterways © OpenStreetMap contributors (ODbL), EA River Obstacles",
+      customAttribution: "© Natural England copyright. © Natural Resources Wales. NatureScot (OGL). " +
+        "Contains OS data © Crown copyright and database right 2026. " +
+        "Estuaries and coastal waters: © Environment Agency, Natural Resources Wales and SEPA. " +
+        "1 m boundaries: EA LIDAR Composite DTM, EA National LIDAR Programme, Welsh Government LiDAR, Scottish Public Sector LiDAR; culverts, bridges, roads, railways and waterways © OpenStreetMap contributors (ODbL), EA River Obstacles, SEPA obstacles to fish passage",
     }));
     map.on("style.load", addOverlays);
     map.on("load", () => {
@@ -449,9 +511,7 @@
       if (row) select(row, { updateHash: false });
     });
     map.on("click", (e) => {
-      const ids = layerIds(state.active);
-      const f = map.queryRenderedFeatures(e.point, { layers: [ids.site] })[0];
-      const row = f && state.byKey[state.active].byCode.get(f.properties.c);
+      const row = activeSiteAt(e.point);
       if (row) select(row, { fit: false });
       drainsHere(e);
     });

@@ -106,13 +106,15 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
     return out
 
 
-def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = False) -> list[Path]:
+def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = False,
+                      prefix: str = "") -> list[Path]:
     """Write a GeoPackage copy of each GeoParquet layer in ``outdir`` (into ``dest``).
 
     The 1 m GeoPackages are too large to keep in git (over GitHub's 100 MB file limit), so
     only the GeoParquet files are committed and the web map build makes these copies.  With
     ``zipped`` each is packed into ``<name>.gpkg.zip`` (about a quarter of the size) together
-    with ``LICENCE.md`` when ``outdir`` has one, and the bare ``.gpkg`` is removed.
+    with ``LICENCE.md`` when ``outdir`` or its parent has one, and the bare ``.gpkg`` is removed.  ``prefix``
+    is put before each file name (``wales_`` for ``wales_sac_watersheds.gpkg.zip``).
     """
     import zipfile
 
@@ -122,17 +124,19 @@ def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = Fal
     dest = Path(dest) if dest else outdir
     dest.mkdir(parents=True, exist_ok=True)
     written = []
+    # outputs/LICENCE.md also covers the Welsh and Scottish layers in outputs/<country>/
+    lic = next((d / "LICENCE.md" for d in (outdir, outdir.parent) if (d / "LICENCE.md").exists()), None)
     for src in sorted(outdir.glob("*_watersheds.parquet")):
         md = {k.decode(): v.decode() for k, v in (pq.read_metadata(src).metadata or {}).items()
               if k not in (b"geo", b"ARROW:schema", b"pandas")}
-        path = dest / src.with_suffix(".gpkg").name
-        _write_geopackage(gpd.read_parquet(src), path, src.stem, md)
+        path = dest / (prefix + src.with_suffix(".gpkg").name)
+        _write_geopackage(gpd.read_parquet(src), path, prefix + src.stem, md)
         if zipped:
             zpath = path.with_name(path.name + ".zip")
             with zipfile.ZipFile(zpath, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
                 z.write(path, path.name)
-                if (outdir / "LICENCE.md").exists():
-                    z.write(outdir / "LICENCE.md", "LICENCE.md")
+                if lic:
+                    z.write(lic, "LICENCE.md")
             path.unlink()
             path = zpath
         log.info("wrote %s (%.1f MB)", path, path.stat().st_size / 1e6)
@@ -149,9 +153,10 @@ def main(argv=None) -> None:
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="directory of GeoParquet layers")
     ap.add_argument("--dest", type=Path, help="where to write the GeoPackages (default: --outdir)")
     ap.add_argument("--zip", action="store_true", help="pack each GeoPackage into a .gpkg.zip")
+    ap.add_argument("--prefix", default="", help="put this before each file name, e.g. wales_")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    write_geopackages(a.outdir, a.dest, zipped=a.zip)
+    write_geopackages(a.outdir, a.dest, zipped=a.zip, prefix=a.prefix)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,13 @@ mkdir -p "$DEST/downloads"
 cp "$ROOT"/outputs/*.parquet "$ROOT/outputs/LICENCE.md" "$DEST/downloads/"
 # GeoPackages are not committed (too large for git); make zipped copies from the GeoParquet files.
 python -m protected_area_watersheds.publish gpkg --zip --outdir "$ROOT/outputs" --dest "$DEST/downloads"
+# Wales and Scotland: outputs/<country>/, downloaded as <country>_<designation>_watersheds.*
+for C in wales scotland; do
+  [ -d "$ROOT/outputs/$C" ] || continue
+  for F in "$ROOT/outputs/$C"/*_watersheds.parquet; do cp "$F" "$DEST/downloads/${C}_$(basename "$F")"; done
+  python -m protected_area_watersheds.publish gpkg --zip --outdir "$ROOT/outputs/$C" --dest "$DEST/downloads" \
+    --prefix "${C}_"
+done
 python "$ROOT/web/build_data.py" --outputs "$ROOT/outputs" --workdir "$WORK" --dest "$DEST/data" \
   --downloads "$DEST/downloads"
 cp "$ROOT/web/index.html" "$ROOT/web/app.js" "$ROOT/web/style.css" "$DEST/"
