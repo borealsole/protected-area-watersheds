@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 import shapely
 
 from . import __version__
-from .culverts import OVERTURE_RELEASE
+from .culverts import OVERTURE_RELEASE, SEPA_ATTRIBUTION, SEPA_OBSTACLES
 from .lidar_dtm import DTM_ATTRIBUTION, DTM_PAGE, DTM_TITLE
 from .pipeline import _write_geopackage, _write_geoparquet
 from .refine import (
@@ -32,6 +32,8 @@ log = logging.getLogger(__name__)
 SIMPLIFY_M = 2.0
 RO_SOURCE = ("River Obstacles (culverts), Environment Agency and the Rivers Trust, "
              "https://river-obstacles-theriverstrust.hub.arcgis.com/ (OGL v3.0)")
+SEPA_SOURCE = (f"Obstacles to fish passage (culverts), Scottish Environment Protection Agency, "
+               f"{SEPA_OBSTACLES} (OGL v3.0)")
 OSM_SOURCE = ("OpenStreetMap culverted waterways, bridges, waterways under bridges, roads, "
               "railways and waterways, read from the "
               f"Overture Maps release {OVERTURE_RELEASE} (https://overturemaps.org/), ODbL v1.0")
@@ -65,7 +67,17 @@ REFINE_ATTRIBUTIONS = (
 
 def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                   workers: int = 4) -> dict[str, Path]:
+    from .regions import region_of
+
     workdir, outdir = Path(workdir), Path(outdir)
+    # Scotland's culverts are SEPA's (River Obstacles only reaches its English margin)
+    scotland = region_of(workdir).key == "scotland"
+    culvert_source = "; ".join([RO_SOURCE, *([SEPA_SOURCE] if scotland else []), OSM_SOURCE])
+    attributions = list(REFINE_ATTRIBUTIONS)
+    if scotland:
+        attributions.insert(attributions.index(
+            "River Obstacles © Environment Agency copyright and/or database right 2021.") + 1,
+            SEPA_ATTRIBUTION)
     b50 = base50_dir(workdir, outdir)
     gdf = assemble(workdir, b50, workers=workers, simplify=simplify, fallback=True)
     out = {}
@@ -92,9 +104,9 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         md.update({
             "description": md["description"] + REFINE_DESCRIPTION,
             "licence": md["licence"] + ". " + ODBL_NOTICE,
-            "attribution": " ".join([md["attribution"], *REFINE_ATTRIBUTIONS]),
+            "attribution": " ".join([md["attribution"], *attributions]),
             "source_dtm_1m": DTM_SOURCES,
-            "source_culverts": f"{RO_SOURCE}; {OSM_SOURCE}",
+            "source_culverts": culvert_source,
             "processing": json.dumps(proc),
         })
         path = outdir / f"{k}_watersheds.parquet"
