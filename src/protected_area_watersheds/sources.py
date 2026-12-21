@@ -311,7 +311,10 @@ def download_wfs(url: str, type_name: str, dest: Path) -> Path:
 
 def download_arcgis(layer_url: str, dest: Path, where: str = "1=1", page_size: int = 1000) -> Path:
     """Download all features of an ArcGIS feature or map service layer as GeoJSON in
-    British National Grid, paging by record offset."""
+    British National Grid, paging by record offset.
+
+    A page the server fails to return (as SEPA's coastal waters do at 1,000 detailed
+    polygons) is asked for again at half the size, down to one feature."""
     if dest.exists():
         log.info("%s already downloaded", dest.name)
         return dest
@@ -320,10 +323,19 @@ def download_arcgis(layer_url: str, dest: Path, where: str = "1=1", page_size: i
                                                 "f": "json"}).json()["count"]
     features: list = []
     while len(features) < total:
-        page = _get(f"{layer_url}/query", params={
-            "where": where, "outFields": "*", "outSR": "27700", "f": "geojson",
-            "orderByFields": "OBJECTID", "resultOffset": len(features),
-            "resultRecordCount": page_size}).json()
+        params = {"where": where, "outFields": "*", "outSR": "27700", "f": "geojson",
+                  "orderByFields": "OBJECTID", "resultOffset": len(features),
+                  "resultRecordCount": page_size}
+        try:
+            page = (_session.get(f"{layer_url}/query", params=params, timeout=600) if page_size > 1
+                    else _get(f"{layer_url}/query", params=params))
+            page.raise_for_status()
+            page = page.json()
+        except (requests.RequestException, ValueError) as e:  # pragma: no cover - network
+            page_size = max(1, page_size // 2)
+            log.warning("%s: page failed (%s); asking for %d features", dest.stem, e, page_size)
+            time.sleep(2.0)
+            continue
         got = page.get("features") or []
         if not got:
             break
