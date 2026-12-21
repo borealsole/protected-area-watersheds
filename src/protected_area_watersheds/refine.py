@@ -2605,6 +2605,7 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
             new.setdefault(key, {})[i] = wkb
     written = 0
     pdir = rdir / "pieces"
+    pdir.mkdir(exist_ok=True)  # a new region's first join makes it
     for key, got in new.items():
         f = pdir / f"{key[0]}_{key[1]}.parquet"
         t = pq.read_table(f).to_pydict() if f.exists() else {"site": [], "wkb": []}
