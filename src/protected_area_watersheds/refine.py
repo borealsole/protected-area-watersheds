@@ -89,6 +89,7 @@ BAND_M = 100  # m, band around 50 m label changes
 SEA_LEVEL = 4.0  # m OD: 50 m sea cells at or below this are sea at 1 m
 BURN_DEPTH = 5.0  # m, OS Open Rivers
 RIVER_TEST_CELLS = 8  # 400 m: how far along a river the edge-river test looks
+PASS_M = 150  # m: a river crossing a site within this distance only passes it (as step 4)
 EDGE_RIVER_M = 10.0  # m: river cells this close to a site's edge do not seed it
 LAYERS = ("spa", "sac", "ramsar", "sssi")
 WIN = (TILE + 2 * MARGIN) // CELL  # 120 coarse cells
@@ -399,6 +400,15 @@ def base_layer(workdir: Path, b50: Path) -> gpd.GeoDataFrame:
     return pub
 
 
+def _wet(pub) -> np.ndarray:
+    """Sites whose 50 m watershed reaches them across tidal water or sea: ``via_sea``, or
+    a route through an estuary or coastal water.  Their bases are never re-traced: the
+    50 m trace cannot follow those routes, so it would drop every river that reaches the
+    site through an estuary (the Wye and Usk for the Bristol Channel Approaches)."""
+    return (pub.via_sea.fillna(False).values.astype(bool)
+            | (pub.estuaries.fillna("") != "").values | (pub.coastal_waters.fillna("") != "").values)
+
+
 def base50_dir(workdir: Path, outdir: Path) -> Path:
     """A copy of the 50 m layers, kept as the fixed input of the refinement."""
     d = Path(workdir) / "refine" / "base50"
@@ -608,7 +618,10 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
     """1 m cells of a site polygon that seed its watershed (flat window indices).
 
     A mapped river inside the polygon only near its edge (within
-    ``EDGE_RIVER_M``) may just clip the site.  Such a river stretch seeds the
+    ``EDGE_RIVER_M``) may just clip the site, and one that crosses it within
+    ``PASS_M`` (in on one side, out on another: under a canal aqueduct, across
+    the end of a tributary site) may just pass it, as the 50 m model's step 4
+    assumes.  Such a river stretch seeds the
     site only if the 50 m model agrees that the river drains to the site
     (``site50``: the site's 50 m membership in the window): at least a quarter
     of the river's 50 m cells 100-400 m from the stretch must be in the 50 m
@@ -635,6 +648,7 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
         if n:
             keep_inner = np.zeros(n + 1, bool)
             keep_inner[np.unique(lab[inner & riv])] = True
+            outside = rivers[ro:ro + m.shape[0], co:co + m.shape[1]] & ~m
             # coarse cells outside the polygon near each edge-only stretch
             poly50 = np.zeros_like(site50)
             pr, pc = np.nonzero(m)
@@ -642,7 +656,7 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
             if river50 is None:
                 river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
             for k in range(1, n + 1):
-                if keep_inner[k]:
+                if keep_inner[k] and not _passes(lab == k, outside):
                     continue
                 rr, cc = np.nonzero(lab == k)
                 cr, cc_ = (rr + ro) // F, (cc + co) // F
@@ -665,6 +679,18 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
                 m[rr, cc] = False
     r, c = np.nonzero(m)
     return (r + ro) * (x1 - x0) + (c + co)
+
+
+def _passes(comp: np.ndarray, outside: np.ndarray) -> bool:
+    """Whether a river stretch inside a site (``comp``) is short (``PASS_M``) and continues
+    outside the site at two or more places (``outside``: river cells outside the polygon)."""
+    rr, cc = np.nonzero(comp)
+    if rr.max() - rr.min() >= PASS_M or cc.max() - cc.min() >= PASS_M:
+        return False
+    r0, r1 = max(rr.min() - 3, 0), rr.max() + 4
+    c0, c1 = max(cc.min() - 3, 0), cc.max() + 4
+    ring = dilate(comp[r0:r1, c0:c1], 2) & outside[r0:r1, c0:c1]
+    return components(ring)[1] >= 2
 
 
 def window_dirs(key, zips: list[str]) -> dict | None:
@@ -1614,7 +1640,7 @@ def rebase(workdir: Path, outdir: Path) -> int:
 
     # the site's own windows: cores the site polygon reaches
     # only sites whose watershed drains into them directly over land (no estuary or sea path)
-    plain = ~pub.via_sea.values.astype(bool)
+    plain = ~_wet(pub)
     own: dict = {}
     for i, g in enumerate(sites.geometry.values):
         if not plain[i]:
@@ -2146,7 +2172,7 @@ def plan_rebase(workdir: Path, outdir: Path) -> int:
     50 m base, so the base is re-traced: upstream on the 50 m grid from the cells of the
     site's own windows (those its polygon reaches) that the 1 m answer assigns to it (at least
     half the cell), not entering the cells there that it does not, nor water.  Sites with a
-    route through estuaries or the sea (``via_sea``) keep their base.  The sites to join
+    route through estuaries, coastal waters or the sea (:func:`_wet`) keep their base.  The sites to join
     afterwards are saved in ``exact/followup<tag>.pkl``.  Returns the plan's tag."""
     from .hydrology import upstream_cells
     from .watersheds import cells_to_polygon
@@ -2159,7 +2185,7 @@ def plan_rebase(workdir: Path, outdir: Path) -> int:
     lat = _exact_done(rdir)
     with open(rdir / "windows.pkl", "rb") as f:
         index = set(pickle.load(f)["index"])
-    plain = ~pub.via_sea.fillna(False).values.astype(bool) & (pub.watershed_cells.values > 0)
+    plain = ~_wet(pub) & (pub.watershed_cells.values > 0)
     own: dict = {}
     for i, g in enumerate(sites):
         if not plain[i] or g is None or g.is_empty:
@@ -2288,8 +2314,7 @@ def plan_followup(workdir: Path, outdir: Path) -> int:
                      for layer in bl.layer.unique()], ignore_index=True)
     m = bl[["layer", "site_code"]].merge(pub, on=["layer", "site_code"], how="left", validate="one_to_one")
     lid = m.lidar_1m.fillna(True).astype(bool).values
-    wet = (m.via_sea.fillna(False).astype(bool).values
-           | (bl.estuaries.fillna("") != "").values | (bl.coastal_waters.fillna("") != "").values)
+    wet = m.via_sea.fillna(False).astype(bool).values | _wet(bl)
     land = bl.watershed_cells.values > 0
     a = {int(i) for i in np.flatnonzero(~lid & wet & land)}
     b = [int(i) for i in np.flatnonzero(~lid & ~wet & land)]

@@ -770,3 +770,27 @@ def test_set_grid_reads_the_region(tmp_path):
     finally:
         R.set_grid(tmp_path / "england")  # no region.json: England
     assert (R.GRID_TOP, R.GRID_R, R.GRID_C) == (700000, 14000, 14000)
+
+
+def test_refine_seed_rule_lets_rivers_pass_under_a_canal():
+    """A river crossing a narrow site (a canal on an aqueduct) only passes it, so it seeds
+    the site only where the 50 m model says it drains there; a river running inside the
+    site for longer than PASS_M always seeds it."""
+    import shapely
+
+    from protected_area_watersheds.refine import PASS_M, WIN, F, _site_seeds
+
+    size = WIN * F
+    bbox = (0, 0, size, size)
+    canal = shapely.box(1000, 2000, 3000, 2030)  # 30 m wide, west to east
+    rivers = np.zeros((size, size), bool)
+    rivers[size - 3000:size - 1000, 2000] = True  # a river from north to south, under it
+    cross = (size - 2015) * size + 2000
+    none50 = np.zeros((WIN, WIN), bool)
+    all50 = np.ones((WIN, WIN), bool)
+    assert cross not in set(_site_seeds(canal, bbox, rivers, none50).tolist())
+    assert cross in set(_site_seeds(canal, bbox, rivers, all50).tolist())
+    # the same river inside a site for longer than PASS_M seeds it whatever the 50 m model says
+    long_site = shapely.box(1985, 2000, 2015, 2000 + PASS_M + 50)
+    inside = (size - 2100) * size + 2000
+    assert inside in set(_site_seeds(long_site, bbox, rivers, none50).tolist())
