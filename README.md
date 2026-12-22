@@ -172,7 +172,10 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      Every other river through a site still seeds it: rivers through floodplain meadows,
      wetlands and lakes, rivers under a road bridge inside a site, and becks that flow into
      a canal. So the Montgomery Canal does not receive the Vyrnwy, the Rhiw or the streams
-     culverted beneath it (59 km², where it had 968 km² without the rule).
+     culverted beneath it (59 km², where it had 968 km² without the rule). In England the
+     rule changed 16 watersheds, mostly canals: Ashby Canal SSSI went from 60 to 6 km²,
+     Huddersfield Narrow Canal SSSI from 102 to 23 km², Rochdale Canal SAC from 57 to
+     19 km² and Basingstoke Canal SSSI from 73 to 47 km².
    * **Bands.** Labels are computed at 1 m only within 100 m of a change in the 50 m
      labels; elsewhere cells keep their 50 m label. Inside the band, a 1 m cell takes the
      label of the place where its flow path leaves the band. Where a path leaves into
