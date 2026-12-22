@@ -656,19 +656,28 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
             if river50 is None:
                 river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
             for k in range(1, n + 1):
-                if keep_inner[k] and not _passes(lab == k, outside):
+                passing = _passes(lab == k, outside)
+                if keep_inner[k] and not passing:
                     continue
                 rr, cc = np.nonzero(lab == k)
                 cr, cc_ = (rr + ro) // F, (cc + co) // F
                 stretch = np.zeros_like(site50)
                 stretch[cr, cc_] = True
                 close = dilate(stretch, 2)
+                # A river crossing a site (in on one side, out on another) is tested on its
+                # own channel only, and at least 100 m from the site: other streams nearby
+                # may drain to the site (a canal's feeders) when it does not, and the
+                # ground next to a narrow site is in its 50 m watershed anyway.
+                if passing:
+                    riv50 = _same_river50(rivers, rr + ro, cc + co, m, ro, co) & ~dilate(poly50, 2)
+                else:
+                    riv50 = river50
                 # Does the 50 m model put the river itself, away from the site, in the
                 # watershed?  Test the river 100-400 m from the stretch; only where no
                 # river is there, fall back to the ground next to it.  (The ground next
                 # to a tiny site is always in its 50 m watershed, so it proves nothing
                 # where a river is available.)
-                far = dilate(stretch, RIVER_TEST_CELLS) & ~close & ~poly50 & river50
+                far = dilate(stretch, RIVER_TEST_CELLS) & ~close & ~poly50 & riv50
                 if far.any():
                     if site50[far].mean() >= 0.25:
                         continue
@@ -679,6 +688,33 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
                 m[rr, cc] = False
     r, c = np.nonzero(m)
     return (r + ro) * (x1 - x0) + (c + co)
+
+
+def _same_river50(rivers: np.ndarray, rr, cc, poly, ro: int, co: int) -> np.ndarray:
+    """50 m cells holding the river that a stretch inside a site (window cells ``rr, cc``)
+    continues as outside the polygon (``poly``, at window offset ``ro, co``), within the
+    50 m river test's reach: 1 m river cells connected to the stretch without crossing
+    the polygon."""
+    n = rivers.shape[0]
+    d = (RIVER_TEST_CELLS + 1) * F
+    r0, r1 = max(int(rr.min()) - d, 0), min(int(rr.max()) + d + 1, n)
+    c0, c1 = max(int(cc.min()) - d, 0), min(int(cc.max()) + d + 1, n)
+    inpoly = np.zeros((r1 - r0, c1 - c0), bool)
+    pr0, pc0 = max(ro, r0), max(co, c0)
+    pr1, pc1 = min(ro + poly.shape[0], r1), min(co + poly.shape[1], c1)
+    if pr0 < pr1 and pc0 < pc1:
+        inpoly[pr0 - r0:pr1 - r0, pc0 - c0:pc1 - c0] = poly[pr0 - ro:pr1 - ro, pc0 - co:pc1 - co]
+    out = rivers[r0:r1, c0:c1] & ~inpoly
+    stretch = np.zeros_like(out)
+    stretch[rr - r0, cc - c0] = True
+    lab, k = components(out)
+    res = np.zeros((n // F, n // F), bool)
+    if k:
+        keep = np.unique(lab[dilate(stretch, 2) & out])
+        keep = keep[keep > 0]
+        sr, sc = np.nonzero(np.isin(lab, keep))
+        res[(sr + r0) // F, (sc + c0) // F] = True
+    return res
 
 
 def _passes(comp: np.ndarray, outside: np.ndarray) -> bool:

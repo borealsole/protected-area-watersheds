@@ -794,3 +794,27 @@ def test_refine_seed_rule_lets_rivers_pass_under_a_canal():
     long_site = shapely.box(1985, 2000, 2015, 2000 + PASS_M + 50)
     inside = (size - 2100) * size + 2000
     assert inside in set(_site_seeds(long_site, bbox, rivers, none50).tolist())
+
+
+def test_refine_seed_rule_tests_a_crossing_river_on_its_own_channel():
+    """Streams that drain to a canal near where a river crosses it, and the ground next to
+    the canal, are in its 50 m watershed; they must not make the crossing river seed it."""
+    import shapely
+
+    from protected_area_watersheds.refine import WIN, F, _site_seeds
+
+    size = WIN * F
+    bbox = (0, 0, size, size)
+    canal = shapely.box(2000, 1000, 2015, 3000)  # 15 m wide (no inner part), south to north
+    rivers = np.zeros((size, size), bool)
+    row = size - 2000
+    rivers[row, 1000:3000] = True  # a river from west to east, under the canal
+    rivers[row - 400:row, 2070] = True  # a stream beside the canal, joining the river
+    cross = row * size + 2007
+    site50 = np.zeros((WIN, WIN), bool)
+    site50[:, 2000 // F - 1:2015 // F + 2] = True  # the canal's cells and the ground beside it
+    site50[(row - 400) // F:row // F + 1, 2070 // F] = True  # the stream drains to the canal
+    assert cross not in set(_site_seeds(canal, bbox, rivers, site50).tolist())
+    # where the river upstream drains to the site at 50 m (a pool on the river), it seeds
+    site50[row // F, 1000 // F:2000 // F] = True
+    assert cross in set(_site_seeds(canal, bbox, rivers, site50).tolist())
