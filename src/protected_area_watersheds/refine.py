@@ -272,6 +272,7 @@ class Downloads:
                     continue
                 tmp = f.with_suffix(".part")
                 tmp.write_bytes(r.content)
+                _to_1m(tmp)
                 tmp.rename(f)
             cov |= _coverage50(f, key)
             used.append(name)
@@ -283,6 +284,40 @@ class Downloads:
                 x.unlink()
         part.rename(d)
         return d
+
+
+def _to_1m(path: Path) -> None:
+    """Store a source GeoTIFF finer than 1 m at 1 m, in place, averaged as :func:`_read_into`
+    reads it (a 5 km tile of 50 cm Scottish rasters is about 400 MB; at 1 m it is a tenth),
+    so the cache holds the rows of tiles a run needs.  Other files are left as they are."""
+    from rasterio.enums import Resampling
+
+    try:
+        src = rasterio.open(path)
+    except rasterio.errors.RasterioError:
+        return
+    with src:
+        b = src.bounds
+        if src.res[0] >= 1 or src.res[1] >= 1 or src.crs is None:
+            return
+        x0, y0 = int(np.ceil(b.left)), int(np.ceil(b.bottom))
+        x1, y1 = int(np.floor(b.right)), int(np.floor(b.top))
+        if x0 >= x1 or y0 >= y1:
+            return
+        w = rasterio.windows.from_bounds(x0, y0, x1, y1, src.transform)
+        try:
+            a = src.read(1, window=w, masked=True, out_shape=(y1 - y0, x1 - x0),
+                         resampling=Resampling.average).astype(np.float32).filled(np.nan)
+        except rasterio.errors.RasterioError:
+            return
+        crs = src.crs
+    prof = dict(driver="GTiff", width=x1 - x0, height=y1 - y0, count=1, dtype="float32", crs=crs,
+                transform=from_origin(x0, y1, 1, 1), nodata=np.nan, compress="deflate",
+                predictor=3, tiled=True, blockxsize=256, blockysize=256)
+    tmp = path.with_name(path.name + ".1m")
+    with rasterio.open(tmp, "w", **prof) as dst:
+        dst.write(a, 1)
+    tmp.replace(path)
 
 
 def _rasters(p: Path) -> list[str]:
