@@ -1045,6 +1045,7 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     workdir, outdir = Path(workdir), Path(outdir)
     dl = Downloads(workdir / "refine" / "tiles", pause=pause)
     culverts.all_extracts(workdir / "refine")
+    culverts.canals(workdir / "refine")
     prep_path = prepare(workdir, base50_dir(workdir, outdir), dl)
     with open(prep_path, "rb") as f:
         prep = pickle.load(f)

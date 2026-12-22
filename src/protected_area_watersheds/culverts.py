@@ -60,6 +60,8 @@ TUNNEL_VALUES = ("culvert", "yes", "flooded")
 ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
                 "residential", "living_street", "service", "unknown")
 
+GB_BBOX = (0, 0, 700_000, 1_230_000)  # Great Britain, for the canals
+
 _session = requests.Session()
 _session.headers["User-Agent"] = "protected-area-watersheds (research; low volume)"
 _last = [0.0]
@@ -367,6 +369,12 @@ def osm_canals(dest: Path, bbox) -> Path:
     return dest
 
 
+def canals(cache_dir: Path) -> Path:
+    """Fetch (once) :func:`osm_canals` for Great Britain into ``cache_dir`` (``<workdir>/refine``),
+    where the refinement's seed rule looks for it. Every region shares the one extent."""
+    return osm_canals(Path(cache_dir) / "osm_canals_gb.parquet", GB_BBOX)
+
+
 def _bridge_parts(geom, flags):
     """The parts of a segment line flagged ``is_bridge`` (``between`` is a fraction range)."""
     out = []
@@ -623,6 +631,7 @@ def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, nam
 def all_crossing_culverts(cache_dir: Path, rivers_gpkg: Path) -> list[Path]:
     """:func:`crossing_culverts` for each extract of the region (see :func:`all_extracts`)."""
     out = []
+    canals(cache_dir)
     for e in region_of(Path(cache_dir).parent).extracts:
         network_extracts(cache_dir, e.bbox, e.name, e)
         out.append(crossing_culverts(cache_dir, rivers_gpkg, e.bbox, e.name, e))
