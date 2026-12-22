@@ -773,12 +773,13 @@ def test_set_grid_reads_the_region(tmp_path):
 
 
 def test_refine_seed_rule_lets_rivers_pass_under_a_canal():
-    """A river crossing a narrow site (a canal on an aqueduct) only passes it, so it seeds
-    the site only where the 50 m model says it drains there; a river running inside the
-    site for longer than PASS_M always seeds it."""
+    """A river crossing a site under a mapped structure (an aqueduct carrying a canal)
+    never seeds it, whatever the 50 m model says; without one, a river through a site
+    (a meadow, a wetland, a lake) seeds it as before, and a structure covering only part
+    of a river's way through a site (a footbridge in a meadow) changes nothing."""
     import shapely
 
-    from protected_area_watersheds.refine import PASS_M, WIN, F, _site_seeds
+    from protected_area_watersheds.refine import UNDER_M, WIN, F, _raster, _site_seeds
 
     size = WIN * F
     bbox = (0, 0, size, size)
@@ -786,35 +787,19 @@ def test_refine_seed_rule_lets_rivers_pass_under_a_canal():
     rivers = np.zeros((size, size), bool)
     rivers[size - 3000:size - 1000, 2000] = True  # a river from north to south, under it
     cross = (size - 2015) * size + 2000
-    none50 = np.zeros((WIN, WIN), bool)
     all50 = np.ones((WIN, WIN), bool)
-    assert cross not in set(_site_seeds(canal, bbox, rivers, none50).tolist())
+    aqueduct = _raster([shapely.LineString([(1500, 2015), (2500, 2015)]).buffer(UNDER_M)], bbox)
     assert cross in set(_site_seeds(canal, bbox, rivers, all50).tolist())
-    # the same river inside a site for longer than PASS_M seeds it whatever the 50 m model says
-    long_site = shapely.box(1985, 2000, 2015, 2000 + PASS_M + 50)
-    inside = (size - 2100) * size + 2000
-    assert inside in set(_site_seeds(long_site, bbox, rivers, none50).tolist())
-
-
-def test_refine_seed_rule_tests_a_crossing_river_on_its_own_channel():
-    """Streams that drain to a canal near where a river crosses it, and the ground next to
-    the canal, are in its 50 m watershed; they must not make the crossing river seed it."""
-    import shapely
-
-    from protected_area_watersheds.refine import WIN, F, _site_seeds
-
-    size = WIN * F
-    bbox = (0, 0, size, size)
-    canal = shapely.box(2000, 1000, 2015, 3000)  # 15 m wide (no inner part), south to north
-    rivers = np.zeros((size, size), bool)
-    row = size - 2000
-    rivers[row, 1000:3000] = True  # a river from west to east, under the canal
-    rivers[row - 400:row, 2070] = True  # a stream beside the canal, joining the river
-    cross = row * size + 2007
-    site50 = np.zeros((WIN, WIN), bool)
-    site50[:, 2000 // F - 1:2015 // F + 2] = True  # the canal's cells and the ground beside it
-    site50[(row - 400) // F:row // F + 1, 2070 // F] = True  # the stream drains to the canal
-    assert cross not in set(_site_seeds(canal, bbox, rivers, site50).tolist())
-    # where the river upstream drains to the site at 50 m (a pool on the river), it seeds
-    site50[row // F, 1000 // F:2000 // F] = True
-    assert cross in set(_site_seeds(canal, bbox, rivers, site50).tolist())
+    assert cross not in set(_site_seeds(canal, bbox, rivers, all50, under=aqueduct).tolist())
+    # a meadow the river flows through, with a footbridge over it: the river seeds it
+    meadow = shapely.box(1800, 1700, 2200, 2300)
+    inside = (size - 2000) * size + 2000
+    bridge = _raster([shapely.LineString([(1990, 2000), (2010, 2000)]).buffer(UNDER_M)], bbox)
+    assert inside in set(_site_seeds(meadow, bbox, rivers, all50, under=bridge).tolist())
+    # a river that flows into a lake through a culvert and ends there is not crossing it
+    lake = shapely.box(1900, 2500, 2100, 3100)
+    short = rivers.copy()
+    short[:size - 2700, 2000] = False  # the river ends in the lake
+    culvert = _raster([shapely.LineString([(2000, 2450), (2000, 2700)]).buffer(UNDER_M)], bbox)
+    end = (size - 2600) * size + 2000
+    assert end in set(_site_seeds(lake, bbox, short, all50, under=culvert).tolist())

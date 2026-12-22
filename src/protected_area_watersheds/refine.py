@@ -89,7 +89,8 @@ BAND_M = 100  # m, band around 50 m label changes
 SEA_LEVEL = 4.0  # m OD: 50 m sea cells at or below this are sea at 1 m
 BURN_DEPTH = 5.0  # m, OS Open Rivers
 RIVER_TEST_CELLS = 8  # 400 m: how far along a river the edge-river test looks
-PASS_M = 150  # m: a river crossing a site within this distance only passes it (as step 4)
+UNDER_M = 15.0  # m: reach of a mapped culvert, aqueduct or bridge around its line or point
+UNDER_FRAC = 0.8  # share of a river stretch crossing a site that a structure must cover
 EDGE_RIVER_M = 10.0  # m: river cells this close to a site's edge do not seed it
 LAYERS = ("spa", "sac", "ramsar", "sssi")
 WIN = (TILE + 2 * MARGIN) // CELL  # 120 coarse cells
@@ -599,7 +600,23 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
     cx = sorted(rdir.glob("crossing_culverts_*.parquet"))
     _W["cross"] = (gpd.GeoSeries(pd.concat([gpd.read_parquet(f).geometry for f in cx], ignore_index=True), crs=27700)
                    if cx else gpd.GeoSeries([], crs=27700))
+    aq = [gpd.read_parquet(f) for f in sorted(rdir.glob("osm_aqueducts_*.parquet"))]
+    aq = [a[a.bridge != "low_water_crossing"].geometry for a in aq]
+    _W["aqueduct"] = (gpd.GeoSeries(pd.concat(aq, ignore_index=True), crs=27700) if aq
+                      else gpd.GeoSeries([], crs=27700))
     _W["rdir"] = rdir
+
+
+def _under_raster(bbox) -> np.ndarray:
+    """1 m cells of a window within ``UNDER_M`` of a structure a river can pass under a
+    site through: OSM culverts, OSM waterways under bridges, OSM aqueducts, and River
+    Obstacles / SEPA culverts."""
+    box = shapely.box(*bbox).buffer(UNDER_M)
+    geoms = [g for k in ("osm", "bridge", "aqueduct", "ro") if len(_W.get(k, ()))
+             for g in _in_bbox(_W[k], box.bounds)]
+    if not geoms:
+        return np.zeros((bbox[3] - bbox[1], bbox[2] - bbox[0]), bool)
+    return _raster(list(shapely.buffer(np.asarray(geoms, dtype=object), UNDER_M)), bbox)
 
 
 def _in_bbox(series: gpd.GeoSeries, bbox):
@@ -649,19 +666,22 @@ def components(mask):
 
 
 def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
-                river50: np.ndarray | None = None) -> np.ndarray:
+                river50: np.ndarray | None = None, under: np.ndarray | None = None) -> np.ndarray:
     """1 m cells of a site polygon that seed its watershed (flat window indices).
 
-    A mapped river inside the polygon only near its edge (within
-    ``EDGE_RIVER_M``) may just clip the site, and one that crosses it within
-    ``PASS_M`` (in on one side, out on another: under a canal aqueduct, across
-    the end of a tributary site) may just pass it, as the 50 m model's step 4
-    assumes.  Such a river stretch seeds the
-    site only if the 50 m model agrees that the river drains to the site
-    (``site50``: the site's 50 m membership in the window): at least a quarter
-    of the river's 50 m cells 100-400 m from the stretch must be in the 50 m
-    watershed.  Otherwise its cells are left out, so the river's own catchment
-    is not added.  ``river50`` marks 50 m cells holding river (computed from
+    A mapped river that crosses the polygon (in on one side, out on another) under a
+    mapped structure (``under``: 1 m cells of the window within ``UNDER_M`` of an OSM
+    culvert, aqueduct or bridge, or a River Obstacles / SEPA culvert, covering at least
+    ``UNDER_FRAC`` of the stretch) passes under the site without reaching it, as a
+    river under a canal aqueduct does, so its cells never seed the site.  Any other
+    river through a site (a floodplain meadow, a wetland, a lake) seeds it.
+
+    A mapped river inside the polygon only near its edge (within ``EDGE_RIVER_M``) may
+    just clip the site.  Such a stretch seeds the site only if the 50 m model agrees
+    that the river drains to the site (``site50``: the site's 50 m membership in the
+    window): at least a quarter of the river's 50 m cells 100-400 m from the stretch
+    must be in the 50 m watershed.  Otherwise its cells are left out, so the river's own
+    catchment is not added.  ``river50`` marks 50 m cells holding river (computed from
     ``rivers`` if not given).
     """
     x0, y0, x1, y1 = bbox
@@ -690,29 +710,25 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
             poly50[(pr + ro) // F, (pc + co) // F] = True
             if river50 is None:
                 river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
+            und = (under[ro:ro + m.shape[0], co:co + m.shape[1]] if under is not None else None)
             for k in range(1, n + 1):
-                passing = _passes(lab == k, outside)
-                if keep_inner[k] and not passing:
+                comp = lab == k
+                if und is not None and und[comp].mean() >= UNDER_FRAC and _crosses(comp, outside):
+                    m[comp] = False  # passes under the site
                     continue
-                rr, cc = np.nonzero(lab == k)
+                if keep_inner[k]:
+                    continue
+                rr, cc = np.nonzero(comp)
                 cr, cc_ = (rr + ro) // F, (cc + co) // F
                 stretch = np.zeros_like(site50)
                 stretch[cr, cc_] = True
                 close = dilate(stretch, 2)
-                # A river crossing a site (in on one side, out on another) is tested on its
-                # own channel only, and at least 100 m from the site: other streams nearby
-                # may drain to the site (a canal's feeders) when it does not, and the
-                # ground next to a narrow site is in its 50 m watershed anyway.
-                if passing:
-                    riv50 = _same_river50(rivers, rr + ro, cc + co, m, ro, co) & ~dilate(poly50, 2)
-                else:
-                    riv50 = river50
                 # Does the 50 m model put the river itself, away from the site, in the
                 # watershed?  Test the river 100-400 m from the stretch; only where no
                 # river is there, fall back to the ground next to it.  (The ground next
                 # to a tiny site is always in its 50 m watershed, so it proves nothing
                 # where a river is available.)
-                far = dilate(stretch, RIVER_TEST_CELLS) & ~close & ~poly50 & riv50
+                far = dilate(stretch, RIVER_TEST_CELLS) & ~close & ~poly50 & river50
                 if far.any():
                     if site50[far].mean() >= 0.25:
                         continue
@@ -725,39 +741,10 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
     return (r + ro) * (x1 - x0) + (c + co)
 
 
-def _same_river50(rivers: np.ndarray, rr, cc, poly, ro: int, co: int) -> np.ndarray:
-    """50 m cells holding the river that a stretch inside a site (window cells ``rr, cc``)
-    continues as outside the polygon (``poly``, at window offset ``ro, co``), within the
-    50 m river test's reach: 1 m river cells connected to the stretch without crossing
-    the polygon."""
-    n = rivers.shape[0]
-    d = (RIVER_TEST_CELLS + 1) * F
-    r0, r1 = max(int(rr.min()) - d, 0), min(int(rr.max()) + d + 1, n)
-    c0, c1 = max(int(cc.min()) - d, 0), min(int(cc.max()) + d + 1, n)
-    inpoly = np.zeros((r1 - r0, c1 - c0), bool)
-    pr0, pc0 = max(ro, r0), max(co, c0)
-    pr1, pc1 = min(ro + poly.shape[0], r1), min(co + poly.shape[1], c1)
-    if pr0 < pr1 and pc0 < pc1:
-        inpoly[pr0 - r0:pr1 - r0, pc0 - c0:pc1 - c0] = poly[pr0 - ro:pr1 - ro, pc0 - co:pc1 - co]
-    out = rivers[r0:r1, c0:c1] & ~inpoly
-    stretch = np.zeros_like(out)
-    stretch[rr - r0, cc - c0] = True
-    lab, k = components(out)
-    res = np.zeros((n // F, n // F), bool)
-    if k:
-        keep = np.unique(lab[dilate(stretch, 2) & out])
-        keep = keep[keep > 0]
-        sr, sc = np.nonzero(np.isin(lab, keep))
-        res[(sr + r0) // F, (sc + c0) // F] = True
-    return res
-
-
-def _passes(comp: np.ndarray, outside: np.ndarray) -> bool:
-    """Whether a river stretch inside a site (``comp``) is short (``PASS_M``) and continues
-    outside the site at two or more places (``outside``: river cells outside the polygon)."""
+def _crosses(comp: np.ndarray, outside: np.ndarray) -> bool:
+    """Whether a river stretch inside a site (``comp``) continues outside the site at two
+    or more places (``outside``: river cells outside the polygon)."""
     rr, cc = np.nonzero(comp)
-    if rr.max() - rr.min() >= PASS_M or cc.max() - cc.min() >= PASS_M:
-        return False
     r0, r1 = max(rr.min() - 3, 0), rr.max() + 4
     c0, c1 = max(cc.min() - 3, 0), cc.max() + 4
     ring = dilate(comp[r0:r1, c0:c1], 2) & outside[r0:r1, c0:c1]
@@ -831,6 +818,7 @@ def process_window(key, zips: list[str]) -> dict:
     up = _up
     sites = _W["sites"]
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
+    under = _under_raster(bbox)
     pieces = []
     for g0 in range(0, len(entries), 64):
         group = entries[g0:g0 + 64]
@@ -854,7 +842,7 @@ def process_window(key, zips: list[str]) -> dict:
         bits = np.zeros(n1 * n1, np.uint64)
         for b, (i, _) in enumerate(group):
             site50 = (base50 >> np.uint64(b)) & np.uint64(1) == 1
-            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, site50, river50)
+            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, site50, river50, under)
             if seeds.size:
                 bits[seeds] |= np.uint64(1 << b)
         labels, _, rounds, expanded = band_refine(dirs, n1, n1, active, base, bits)
@@ -915,6 +903,7 @@ def exact_window(key, zips: list[str]) -> dict:
     active[gap_ends] = 0
     stats["gap_ends"] = int(gap_ends.sum())
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
+    under = _under_raster(bbox)
     sites = _W["sites"]
     for g0 in range(0, len(job["sites"]), 64):
         ids = job["sites"][g0:g0 + 64]
@@ -923,7 +912,7 @@ def exact_window(key, zips: list[str]) -> dict:
         for b, (i, packed) in enumerate(zip(ids, job["masks"][g0:g0 + 64])):
             m = np.unpackbits(packed)[:WIN * WIN].reshape(WIN, WIN).astype(bool)
             base50[m] |= np.uint64(1 << b)
-            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, m, river50)
+            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, m, river50, under)
             if seeds.size:
                 bits[seeds] |= np.uint64(1 << b)
         base = _up(base50).reshape(-1)
