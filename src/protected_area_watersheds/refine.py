@@ -2684,31 +2684,32 @@ def _merge_pieces(old: dict, got: dict) -> list:
 @_gridded
 def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
     """Join every exact labelling and write its pieces (replacing the site's pieces in
-    those windows); with ``only``, rewrite only those sites' pieces (the exits of every
-    labelling are still followed).  Returns the number of site-windows written."""
+    those windows); with ``only``, rewrite only those sites' pieces (following their exits
+    through every window labelled for them).  Returns the number of site-windows written."""
     workdir, outdir = Path(workdir), Path(outdir)
     rdir = workdir / "refine"
     p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values
     latest = _exact_done(rdir)
-    files = sorted(set(latest.values()))
+    only = set(only) if only is not None else None
+    # an exit is only ever followed for the site it belongs to, so with ``only`` no other
+    # site's labellings are read
+    files = sorted({f for (_, i), f in latest.items() if only is None or i in only})
+    if only is not None:
+        log.info("join: rewriting %d sites from %d labellings", len(only), len(files))
     rings: dict = {}
     for n, f in enumerate(files, 1):
         z = np.load(f)
         tx, ty = map(int, f.stem.split("_")[:2])
         ro, rx = _ring(z["out"]), _ring(z["exit"])
         for b, i in enumerate(int(i) for i in z["sites"]):
-            if latest.get(((tx, ty), i)) == f:
+            if latest.get(((tx, ty), i)) == f and (only is None or i in only):
                 rings[((tx, ty), i)] = (ro, rx, b)
         if n % 500 == 0:
             log.info("join: read %d / %d labellings", n, len(files))
     log.info("join: %d labellings, %d site-windows", len(files), len(rings))
     base_member = _base_member(rdir / "pieces", p50, latest)
 
-    _J.update(rings=rings, base=base_member, latest=latest, only=set(only) if only is not None else None)
-    if only is not None:
-        only = set(only)
-        files = [f for f in files if any(i in only for i in np.load(f)["sites"])]
-        log.info("join: rewriting %d sites from %d labellings", len(only), len(files))
+    _J.update(rings=rings, base=base_member, latest=latest, only=only)
     # Each labelling's polygons are checkpointed, so a join cut short resumes where it stopped.
     tag = hashlib.sha1(("\n".join(map(str, files)) + "|" + ",".join(map(str, sorted(only or ()))))
                        .encode()).hexdigest()[:12]
