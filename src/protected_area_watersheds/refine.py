@@ -734,19 +734,24 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
             if river50 is None:
                 river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
             und = (under[ro:ro + m.shape[0], co:co + m.shape[1]] if under is not None else None)
+            # the cells of each stretch, in one pass over the window
+            allr, allc = np.nonzero(lab)
+            order = np.argsort(lab[allr, allc], kind="stable")
+            ends = np.cumsum(np.bincount(lab[allr, allc], minlength=n + 1))
             for k in range(1, n + 1):
-                comp = lab == k
-                if und is not None and und[comp].mean() >= UNDER_FRAC and _crosses(comp, outside):
-                    rr, cc = np.nonzero(comp)
-                    if np.hypot(np.ptp(rr) + 1, np.ptp(cc) + 1) >= under_min:
-                        d = int(UNDER_M)
-                        w = (slice(max(rr.min() - d, 0), rr.max() + d + 1),
-                             slice(max(cc.min() - d, 0), cc.max() + d + 1))
-                        m[w] &= ~(dilate(comp[w], d) & (und[w] | comp[w]))
+                sel = order[ends[k - 1]:ends[k]]
+                rr, cc = allr[sel], allc[sel]
+                if (und is not None and und[rr, cc].mean() >= UNDER_FRAC
+                        and np.hypot(np.ptp(rr) + 1, np.ptp(cc) + 1) >= under_min):
+                    d = int(UNDER_M)
+                    w = (slice(max(rr.min() - d, 0), rr.max() + d + 1),
+                         slice(max(cc.min() - d, 0), cc.max() + d + 1))
+                    comp = lab[w] == k
+                    if _crosses(comp, outside[w]):
+                        m[w] &= ~(dilate(comp, d) & (und[w] | comp))
                         continue  # passes under the site
                 if keep_inner[k]:
                     continue
-                rr, cc = np.nonzero(comp)
                 cr, cc_ = (rr + ro) // F, (cc + co) // F
                 stretch = np.zeros_like(site50)
                 stretch[cr, cc_] = True
