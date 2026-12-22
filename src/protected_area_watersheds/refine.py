@@ -91,6 +91,7 @@ BURN_DEPTH = 5.0  # m, OS Open Rivers
 RIVER_TEST_CELLS = 8  # 400 m: how far along a river the edge-river test looks
 UNDER_M = 15.0  # m: reach of a mapped culvert or aqueduct around its line or point
 UNDER_FRAC = 0.8  # share of a river stretch crossing a site that structures must cover
+CANAL_FRAC = 0.6  # the same for canal sites, which rivers often pass under at an angle
 CANAL_M = 25.0  # m: reach of an OSM canal's centreline when testing for a canal site
 CANAL_SHARE = 0.5  # share of a site's area that must lie along a canal for a canal site
 PIPED_MIN_M = 50.0  # m: shortest piped stretch that passes under a site other than a canal
@@ -689,11 +690,11 @@ def components(mask):
 
 def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
                 river50: np.ndarray | None = None, under: np.ndarray | None = None,
-                under_min: float = 0.0) -> np.ndarray:
+                under_min: float = 0.0, under_frac: float = UNDER_FRAC) -> np.ndarray:
     """1 m cells of a site polygon that seed its watershed (flat window indices).
 
     A mapped river that crosses the polygon (in on one side, out on another) inside
-    mapped structures (``under``, see :func:`_under_rasters`: at least ``UNDER_FRAC`` of
+    mapped structures (``under``, see :func:`_under_rasters`: at least ``under_frac`` of
     the stretch, and at least ``under_min`` m long) passes under the site without
     reaching it, as a river under a canal aqueduct does, so its cells, and the site's
     cells over the structure, never seed the site.  Any other river through a site (a
@@ -741,7 +742,7 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
             for k in range(1, n + 1):
                 sel = order[ends[k - 1]:ends[k]]
                 rr, cc = allr[sel], allc[sel]
-                if (und is not None and und[rr, cc].mean() >= UNDER_FRAC
+                if (und is not None and und[rr, cc].mean() >= under_frac
                         and np.hypot(np.ptp(rr) + 1, np.ptp(cc) + 1) >= under_min):
                     d = int(UNDER_M)
                     w = (slice(max(rr.min() - d, 0), rr.max() + d + 1),
@@ -777,8 +778,9 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
 def _window_seeds(i: int, bbox, rivers, site50, river50, under) -> np.ndarray:
     """:func:`_site_seeds` of site ``i``, with the structures that count for it."""
     canal = _W["canal_site"][i]
-    return _site_seeds(_W["sites"].geometry.values[i], bbox, rivers, site50, river50,
-                       under[0] if canal else under[1], 0.0 if canal else PIPED_MIN_M)
+    kw = (dict(under=under[0], under_frac=CANAL_FRAC) if canal
+          else dict(under=under[1], under_min=PIPED_MIN_M))
+    return _site_seeds(_W["sites"].geometry.values[i], bbox, rivers, site50, river50, **kw)
 
 
 def _crosses(comp: np.ndarray, outside: np.ndarray) -> bool:
