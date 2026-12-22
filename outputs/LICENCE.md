@@ -10,7 +10,8 @@ and waterways from OpenStreetMap. OpenStreetMap data is licensed under the
 [Open Database Licence (ODbL) v1.0](https://opendatacommons.org/licenses/odbl/1-0/).
 The files contain no OpenStreetMap data: OpenStreetMap was only used to open
 culverts and bridges in the terrain model (mapped ones, and assumed ones where a
-watercourse crosses a road or railway), and to find dense urban street areas, so the
+watercourse crosses a road or railway), to find where rivers pass under a canal or
+other site, and to find dense urban street areas, so the
 watersheds are a **Produced Work** under the ODbL and carry its notice (below).
 Share-alike does not apply to them.
 
@@ -55,7 +56,7 @@ If you use or redistribute these files, include this attribution:
 | [Scottish Public Sector LiDAR DTM (national programme and phases 1–6) – 1m and 50cm](https://remotesensingdata.gov.scot/) | Scottish Government and partners (Scottish Remote Sensing Portal; [open data on AWS](https://registry.opendata.aws/scottish-lidar/)) | OGL v3.0 | 1 m boundaries in Scotland |
 | [River Obstacles](https://river-obstacles-theriverstrust.hub.arcgis.com/) (culverts) | Environment Agency and the Rivers Trust | OGL v3.0 | culverts opened in the 1 m DTM |
 | [Obstacles to fish passage](https://www.sepa.org.uk/environment/environmental-data/) (culverts; Hydrography map service, layer 5) | Scottish Environment Protection Agency | OGL v3.0 | culverts opened in the 1 m DTM in Scotland |
-| [OpenStreetMap](https://www.openstreetmap.org/copyright) culverted waterways, road and rail bridges, waterways under bridges, roads, tracks, railways and waterways, read from the [Overture Maps](https://overturemaps.org/) release 2026-11-18.0 | OpenStreetMap contributors; Overture Maps Foundation | ODbL v1.0 | culverts and bridges opened in the 1 m DTM, assumed culverts where watercourses cross roads and railways, and road density for dense urban areas (Produced Work) |
+| [OpenStreetMap](https://www.openstreetmap.org/copyright) culverted waterways, canals, aqueducts, road and rail bridges, waterways under bridges, roads, tracks, railways and waterways, read from the [Overture Maps](https://overturemaps.org/) release 2026-11-18.0 | OpenStreetMap contributors; Overture Maps Foundation | ODbL v1.0 | culverts and bridges opened in the 1 m DTM, assumed culverts where watercourses cross roads and railways, where rivers pass under canals and other sites, and road density for dense urban areas (Produced Work) |
 
 The watersheds are a modelled product. They do not represent an official
 designation or boundary of Natural England, Ordnance Survey, the Environment

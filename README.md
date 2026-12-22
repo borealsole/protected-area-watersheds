@@ -156,6 +156,23 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      once per site. A site's 1 m seeds are its polygon's cells, except that a watercourse
      which only clips the polygon edge is dropped unless the 50 m model also drains it into
      the site (the 1 m counterpart of step 4).
+   * **Rivers passing under a site.** A river can cross a site's polygon without reaching
+     it: under a canal on an aqueduct, or in a pipe below the site. Such a stretch is left
+     out of the site's seeds, with the site's cells over the structure, only where
+     OpenStreetMap or an obstacle survey maps the structure and the river comes in on one
+     side of the site and out on another
+     ([`_window_seeds`](src/protected_area_watersheds/refine.py)):
+     - *canal sites* (at least half the site's area within 25 m of an OpenStreetMap canal):
+       at least 60% of the stretch lies within 15 m of an OpenStreetMap aqueduct, an
+       OpenStreetMap culvert, or a River Obstacles or SEPA culvert;
+     - *any other site*: at least 80% of the stretch, and at least 50 m of it, runs along
+       OpenStreetMap culverts. Culverts longer than 1 km are ignored as water-transfer
+       tunnels or tagging errors.
+
+     Every other river through a site still seeds it: rivers through floodplain meadows,
+     wetlands and lakes, rivers under a road bridge inside a site, and becks that flow into
+     a canal. So the Montgomery Canal does not receive the Vyrnwy, the Rhiw or the streams
+     culverted beneath it (59 km², where it had 968 km² without the rule).
    * **Bands.** Labels are computed at 1 m only within 100 m of a change in the 50 m
      labels; elsewhere cells keep their 50 m label. Inside the band, a 1 m cell takes the
      label of the place where its flow path leaves the band. Where a path leaves into
@@ -282,6 +299,27 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      refined watersheds, seams remain in 195, mostly short: 294 pieces, median 20 m,
      24 km in all, and under 0.2% of the perimeter in 90% of these watersheds.
 
+10. **Wales and Scotland.** Each country is a separate run of steps 1–9 for its own sites
+    ([`regions.py`](src/protected_area_watersheds/regions.py)), with the rules
+    above in their final form (windows labelled before the rule for rivers passing under a
+    site was settled were relabelled where it changed them). What differs:
+    * **Sites.** Natural Resources Wales' four layers from DataMapWales, and NatureScot's
+      from its open data service. A site that crosses the border is in each country's file,
+      with the polygon that country's agency publishes.
+    * **Extent.** Wales uses England's grid, which holds the English land that drains into
+      Wales (parts of the Wye, Dee and Severn basins). Scotland's grid is E 0–490 km,
+      N 480–1,230 km, which holds the English land draining to the Solway and the Tweed.
+    * **Estuaries and coastal waters.** Wales uses the same Environment Agency and Natural
+      Resources Wales layers as England. Scotland uses the Environment Agency's and the
+      Scottish Environment Protection Agency's (SEPA). SEPA's coastal water bodies reach
+      three nautical miles out, so they are used only within 1,852 m of land, the width of
+      the English and Welsh ones; the rule of step 7 is then the same everywhere.
+    * **Culverts.** SEPA's obstacles to fish passage (culverts) are used in Scotland, where
+      River Obstacles has none.
+    * **Estuary bases.** The re-trace of *Rebase* follows the 50 m land flow grid, which
+      cannot follow a route through an estuary, so these runs do not apply it to sites that
+      receive water through an estuary or coastal water.
+
 ### Validation
 
 Flow accumulation from the same grid, compared with published
@@ -334,19 +372,23 @@ Live at **<https://borealsole.github.io/protected-area-watersheds/>**.
 [`web/`](web/) is a static web app (MapLibre GL JS with static `z/x/y` vector tiles, no server
 code) for exploring the outputs:
 
-* switch between SPA, SAC, Ramsar and SSSI layers, and outline every watershed of a layer;
+* choose **England, Wales, Scotland or all** three, and switch between their SPA, SAC,
+  Ramsar and SSSI layers; each country's designation is its own layer;
+* outline every watershed of a layer;
 * search sites by name or code; selecting one highlights its watershed and shows its
-  statistics. Selections are shareable links such as `#sac/UK0030258`;
+  statistics. Selections are shareable links such as `#england/sac/UK0030258` (links from
+  before Wales and Scotland were added, without the country, still open);
 * **click anywhere to list every protected site that location drains into**, across all
   four designations;
-* open each site's Natural England record;
+* open each site's page: Natural England's record, NatureScot's SiteLink, or JNCC's page
+  for Welsh SACs;
 * see which estuaries and coastal waters carry water to a site;
 * download every layer as GeoParquet or GeoPackage; light and dark themes; works on phones.
 
 `.github/workflows/pages.yml` builds and deploys it to GitHub Pages on every push to
 `main` that touches `outputs/`, `web/` or `src/`. It tiles the outputs with tippecanoe,
-using the site boundaries from the same Natural England datasets, and copies in the
-GeoParquet and GeoPackage files. Built data is never committed. To build locally:
+using the site boundaries from the same Natural England, Natural Resources Wales and
+NatureScot datasets, and copies in the GeoParquet and GeoPackage files. Built data is never committed. To build locally:
 
 ```bash
 sudo apt-get install tippecanoe
@@ -369,8 +411,17 @@ runs and must not be committed (they are git-ignored). Options include `--design
 `--bounds`, `--no-burn`, `--burn-depth`, `--no-plume` (plain D8 watersheds, with no
 routing through estuaries or the sea), `--plume-m`, `--reach-m` and `--simplify`; see `protected-area-watersheds --help`.
 
+Wales and Scotland are run with `--region`, each in its own work directory (which records
+the region, so the refinement commands below need no such option):
+
+```bash
+protected-area-watersheds --region wales --workdir work_wales --outdir outputs/wales --workers 4
+protected-area-watersheds --region scotland --workdir work_scotland --outdir outputs/scotland --workers 4
+```
+
 The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
-`api.os.uk` and the OS download host it redirects to.
+`api.os.uk` and the OS download host it redirects to, and for Scotland to
+`services1.arcgis.com` (NatureScot) and `map.sepa.org.uk` (SEPA).
 
 The 1 m refinement (step 9) runs after that, from the same `--workdir`:
 
@@ -447,8 +498,9 @@ given tiles. `stitch` runs the stitching passes (step 9) and `rebase` re-traces 
 watersheds and plans the next pass, which the second `stitch` runs; both are resumable.
 Planning a pass holds every assembled watershed in memory (about 8 GB). `assemble` then
 writes the refined layers to `--outdir`, applying the seam fallback. The refinement also
-reads culverts from the `overturemaps-us-west-2` S3 bucket (OpenStreetMap data in the
-Overture Maps release) and from `services3.arcgis.com` (River Obstacles), and DTM tiles
+reads culverts and canals from the `overturemaps-us-west-2` S3 bucket (OpenStreetMap data in
+the Overture Maps release), culverts from `services3.arcgis.com` (River Obstacles) and
+`map.sepa.org.uk` (SEPA, for Scotland), and DTM tiles
 from `environment.data.gov.uk`, `dmwproductionblob.blob.core.windows.net` (DataMapWales)
 and the `srsp-open-data` S3 bucket (Scottish Remote Sensing Portal). A tile that cannot be
 read (one EA National LIDAR Programme file, NY5590 of 2019, is damaged at source) is
