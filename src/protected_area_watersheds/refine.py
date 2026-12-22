@@ -89,8 +89,12 @@ BAND_M = 100  # m, band around 50 m label changes
 SEA_LEVEL = 4.0  # m OD: 50 m sea cells at or below this are sea at 1 m
 BURN_DEPTH = 5.0  # m, OS Open Rivers
 RIVER_TEST_CELLS = 8  # 400 m: how far along a river the edge-river test looks
-UNDER_M = 15.0  # m: reach of a mapped culvert, aqueduct or bridge around its line or point
-UNDER_FRAC = 0.8  # share of a river stretch crossing a site that a structure must cover
+UNDER_M = 15.0  # m: reach of a mapped culvert or aqueduct around its line or point
+UNDER_FRAC = 0.8  # share of a river stretch crossing a site that structures must cover
+CANAL_M = 25.0  # m: reach of an OSM canal's centreline when testing for a canal site
+CANAL_SHARE = 0.5  # share of a site's area that must lie along a canal for a canal site
+PIPED_MIN_M = 50.0  # m: shortest piped stretch that passes under a site other than a canal
+PIPED_MAX_M = 1000.0  # m: longer OSM culverts are transfer tunnels or mis-tagged rivers
 EDGE_RIVER_M = 10.0  # m: river cells this close to a site's edge do not seed it
 LAYERS = ("spa", "sac", "ramsar", "sssi")
 WIN = (TILE + 2 * MARGIN) // CELL  # 120 coarse cells
@@ -600,23 +604,41 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
     cx = sorted(rdir.glob("crossing_culverts_*.parquet"))
     _W["cross"] = (gpd.GeoSeries(pd.concat([gpd.read_parquet(f).geometry for f in cx], ignore_index=True), crs=27700)
                    if cx else gpd.GeoSeries([], crs=27700))
-    aq = [gpd.read_parquet(f) for f in sorted(rdir.glob("osm_aqueducts_*.parquet"))]
-    aq = [a[a.bridge != "low_water_crossing"].geometry for a in aq]
-    _W["aqueduct"] = (gpd.GeoSeries(pd.concat(aq, ignore_index=True), crs=27700) if aq
-                      else gpd.GeoSeries([], crs=27700))
+    cn = [gpd.read_parquet(f) for f in sorted(rdir.glob("osm_canals_*.parquet"))]
+    cn = gpd.GeoDataFrame(pd.concat(cn, ignore_index=True), crs=27700) if cn else None
+    none = gpd.GeoSeries([], crs=27700)
+    _W["aqueduct"] = none if cn is None else cn.geometry[cn.bridge.notna()].reset_index(drop=True)
+    _W["canal_site"] = _canal_sites(_W["sites"].geometry,
+                                    none if cn is None else cn.geometry[cn.waterway == "canal"])
+    _W["piped"] = _W["osm"][_W["osm"].length <= PIPED_MAX_M].reset_index(drop=True)
     _W["rdir"] = rdir
 
 
-def _under_raster(bbox) -> np.ndarray:
-    """1 m cells of a window within ``UNDER_M`` of a structure a river can pass under a
-    site through: OSM culverts, OSM waterways under bridges, OSM aqueducts, and River
-    Obstacles / SEPA culverts."""
-    box = shapely.box(*bbox).buffer(UNDER_M)
-    geoms = [g for k in ("osm", "bridge", "aqueduct", "ro") if len(_W.get(k, ()))
-             for g in _in_bbox(_W[k], box.bounds)]
-    if not geoms:
-        return np.zeros((bbox[3] - bbox[1], bbox[2] - bbox[0]), bool)
-    return _raster(list(shapely.buffer(np.asarray(geoms, dtype=object), UNDER_M)), bbox)
+def _canal_sites(sites: gpd.GeoSeries, canals: gpd.GeoSeries) -> np.ndarray:
+    """Sites that are a canal: at least ``CANAL_SHARE`` of their area lies within
+    ``CANAL_M`` of an OSM canal's centreline."""
+    out = np.zeros(len(sites), bool)
+    if not len(canals):
+        return out
+    reach = shapely.buffer(np.asarray(canals.values), CANAL_M)
+    ci, si = sites.sindex.query(reach, predicate="intersects")
+    for i in np.unique(si):
+        g, r = sites.values[i], shapely.union_all(reach[ci[si == i]])
+        out[i] = shapely.clip_by_rect(g, *r.bounds).intersection(r).area >= CANAL_SHARE * g.area
+    return out
+
+
+def _under_rasters(bbox) -> tuple[np.ndarray, np.ndarray]:
+    """1 m cells of a window where a mapped river passes under a site: for canal sites,
+    within ``UNDER_M`` of an OSM aqueduct, an OSM culvert or a River Obstacles / SEPA
+    culvert; for any other site, within ``UNDER_M`` to either side of an OSM culvert (not
+    past its ends).  Bridges over a river do not count: the river still flows through the
+    site there."""
+    box = shapely.box(*bbox).buffer(UNDER_M).bounds
+    near = {k: np.asarray(_in_bbox(_W[k], box), dtype=object) for k in ("aqueduct", "piped", "ro") if len(_W[k])}
+    canal = [g for v in near.values() for g in shapely.buffer(v, UNDER_M)]
+    piped = list(shapely.buffer(near["piped"], UNDER_M, cap_style="flat")) if "piped" in near else []
+    return _raster(canal, bbox), _raster(piped, bbox)
 
 
 def _in_bbox(series: gpd.GeoSeries, bbox):
@@ -666,15 +688,16 @@ def components(mask):
 
 
 def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
-                river50: np.ndarray | None = None, under: np.ndarray | None = None) -> np.ndarray:
+                river50: np.ndarray | None = None, under: np.ndarray | None = None,
+                under_min: float = 0.0) -> np.ndarray:
     """1 m cells of a site polygon that seed its watershed (flat window indices).
 
-    A mapped river that crosses the polygon (in on one side, out on another) under a
-    mapped structure (``under``: 1 m cells of the window within ``UNDER_M`` of an OSM
-    culvert, aqueduct or bridge, or a River Obstacles / SEPA culvert, covering at least
-    ``UNDER_FRAC`` of the stretch) passes under the site without reaching it, as a
-    river under a canal aqueduct does, so its cells never seed the site.  Any other
-    river through a site (a floodplain meadow, a wetland, a lake) seeds it.
+    A mapped river that crosses the polygon (in on one side, out on another) inside
+    mapped structures (``under``, see :func:`_under_rasters`: at least ``UNDER_FRAC`` of
+    the stretch, and at least ``under_min`` m long) passes under the site without
+    reaching it, as a river under a canal aqueduct does, so its cells, and the site's
+    cells over the structure, never seed the site.  Any other river through a site (a
+    floodplain meadow, a wetland, a lake) seeds it.
 
     A mapped river inside the polygon only near its edge (within ``EDGE_RIVER_M``) may
     just clip the site.  Such a stretch seeds the site only if the 50 m model agrees
@@ -714,8 +737,13 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
             for k in range(1, n + 1):
                 comp = lab == k
                 if und is not None and und[comp].mean() >= UNDER_FRAC and _crosses(comp, outside):
-                    m[comp] = False  # passes under the site
-                    continue
+                    rr, cc = np.nonzero(comp)
+                    if np.hypot(np.ptp(rr) + 1, np.ptp(cc) + 1) >= under_min:
+                        d = int(UNDER_M)
+                        w = (slice(max(rr.min() - d, 0), rr.max() + d + 1),
+                             slice(max(cc.min() - d, 0), cc.max() + d + 1))
+                        m[w] &= ~(dilate(comp[w], d) & (und[w] | comp[w]))
+                        continue  # passes under the site
                 if keep_inner[k]:
                     continue
                 rr, cc = np.nonzero(comp)
@@ -739,6 +767,13 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
                 m[rr, cc] = False
     r, c = np.nonzero(m)
     return (r + ro) * (x1 - x0) + (c + co)
+
+
+def _window_seeds(i: int, bbox, rivers, site50, river50, under) -> np.ndarray:
+    """:func:`_site_seeds` of site ``i``, with the structures that count for it."""
+    canal = _W["canal_site"][i]
+    return _site_seeds(_W["sites"].geometry.values[i], bbox, rivers, site50, river50,
+                       under[0] if canal else under[1], 0.0 if canal else PIPED_MIN_M)
 
 
 def _crosses(comp: np.ndarray, outside: np.ndarray) -> bool:
@@ -818,7 +853,7 @@ def process_window(key, zips: list[str]) -> dict:
     up = _up
     sites = _W["sites"]
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
-    under = _under_raster(bbox)
+    under = _under_rasters(bbox)
     pieces = []
     for g0 in range(0, len(entries), 64):
         group = entries[g0:g0 + 64]
@@ -842,7 +877,7 @@ def process_window(key, zips: list[str]) -> dict:
         bits = np.zeros(n1 * n1, np.uint64)
         for b, (i, _) in enumerate(group):
             site50 = (base50 >> np.uint64(b)) & np.uint64(1) == 1
-            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, site50, river50, under)
+            seeds = _window_seeds(i, bbox, rivers, site50, river50, under)
             if seeds.size:
                 bits[seeds] |= np.uint64(1 << b)
         labels, _, rounds, expanded = band_refine(dirs, n1, n1, active, base, bits)
@@ -903,7 +938,7 @@ def exact_window(key, zips: list[str]) -> dict:
     active[gap_ends] = 0
     stats["gap_ends"] = int(gap_ends.sum())
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
-    under = _under_raster(bbox)
+    under = _under_rasters(bbox)
     sites = _W["sites"]
     for g0 in range(0, len(job["sites"]), 64):
         ids = job["sites"][g0:g0 + 64]
@@ -912,7 +947,7 @@ def exact_window(key, zips: list[str]) -> dict:
         for b, (i, packed) in enumerate(zip(ids, job["masks"][g0:g0 + 64])):
             m = np.unpackbits(packed)[:WIN * WIN].reshape(WIN, WIN).astype(bool)
             base50[m] |= np.uint64(1 << b)
-            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, m, river50, under)
+            seeds = _window_seeds(i, bbox, rivers, m, river50, under)
             if seeds.size:
                 bits[seeds] |= np.uint64(1 << b)
         base = _up(base50).reshape(-1)

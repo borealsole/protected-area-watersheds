@@ -335,11 +335,10 @@ def _scan(kind: str, bbox, columns, extra=None):
     yield from d.scanner(filter=f, columns=columns + ["geometry"], batch_size=65536).to_batches()
 
 
-def osm_aqueducts(dest: Path, bbox) -> Path:
-    """Write (once) the OSM waterways carried on a bridge (``bridge=aqueduct``, ``yes``,
-    ...: canal aqueducts and the like) in BNG ``bbox`` to GeoParquet ``dest`` (lines,
-    from the Overture Maps release's ``source_tags``; ODbL).  A river passing under one
-    of these is not connected to the waterway or the site on it."""
+def osm_canals(dest: Path, bbox) -> Path:
+    """Write (once) the OSM canals and the waterways carried on a bridge in BNG ``bbox`` to
+    GeoParquet ``dest`` (lines, from the Overture Maps release's ``source_tags``; ODbL):
+    ``waterway``, ``bridge`` (``aqueduct``, ``yes``, ...) and ``tunnel`` tags and ``name``."""
     import pyarrow.compute as pc
 
     dest = Path(dest)
@@ -352,19 +351,19 @@ def osm_aqueducts(dest: Path, bbox) -> Path:
         lines = np.isin(shapely.get_type_id(geoms), [1, 5])
         for g, tg, ok in zip(geoms, b.column("source_tags").to_pylist(), lines):
             tg = dict(tg) if tg else {}
-            if ok and "waterway" in tg and tg.get("bridge") not in (None, "no"):
-                rows.append((tg["waterway"], tg["bridge"], tg.get("name", ""), g))
+            ww, br = tg.get("waterway"), tg.get("bridge")
+            if ok and ww and (ww == "canal" or br not in (None, "no", "low_water_crossing")):
+                rows.append((ww, br, tg.get("tunnel"), tg.get("name"), g))
     to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
-    tr = lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1]))
-    g = gpd.GeoDataFrame({"waterway": [r[0] for r in rows], "bridge": [r[1] for r in rows],
-                          "name": [r[2] for r in rows]},
-                         geometry=shapely.transform(np.array([r[3] for r in rows], dtype=object), tr)
-                         if rows else [], crs=27700)
+    geom = shapely.transform(np.array([r[4] for r in rows], dtype=object),
+                             lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1])))
+    g = gpd.GeoDataFrame({k: [r[j] for r in rows] for j, k in enumerate(("waterway", "bridge", "tunnel", "name"))},
+                         geometry=geom, crs=27700)
     g = g[g.intersects(shapely.box(*bbox))]
     tmp = dest.with_suffix(".part")
     g.to_parquet(tmp)
     tmp.replace(dest)
-    log.info("OSM waterways on bridges (aqueducts): %d", len(g))
+    log.info("OSM canals: %d lines; waterways on bridges: %d", (g.waterway == "canal").sum(), g.bridge.notna().sum())
     return dest
 
 

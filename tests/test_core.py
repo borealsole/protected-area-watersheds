@@ -773,13 +773,13 @@ def test_set_grid_reads_the_region(tmp_path):
 
 
 def test_refine_seed_rule_lets_rivers_pass_under_a_canal():
-    """A river crossing a site under a mapped structure (an aqueduct carrying a canal)
-    never seeds it, whatever the 50 m model says; without one, a river through a site
-    (a meadow, a wetland, a lake) seeds it as before, and a structure covering only part
-    of a river's way through a site (a footbridge in a meadow) changes nothing."""
+    """A river crossing a site inside a mapped structure (an aqueduct carrying a canal, a
+    long culvert) never seeds it, whatever the 50 m model says; any other river through a
+    site (a meadow, a wetland, a lake) seeds it as before, also where a short culvert or
+    one covering only part of its way lies in the site."""
     import shapely
 
-    from protected_area_watersheds.refine import UNDER_M, WIN, F, _raster, _site_seeds
+    from protected_area_watersheds.refine import PIPED_MIN_M, UNDER_M, WIN, F, _raster, _site_seeds
 
     size = WIN * F
     bbox = (0, 0, size, size)
@@ -788,18 +788,41 @@ def test_refine_seed_rule_lets_rivers_pass_under_a_canal():
     rivers[size - 3000:size - 1000, 2000] = True  # a river from north to south, under it
     cross = (size - 2015) * size + 2000
     all50 = np.ones((WIN, WIN), bool)
-    aqueduct = _raster([shapely.LineString([(1500, 2015), (2500, 2015)]).buffer(UNDER_M)], bbox)
-    assert cross in set(_site_seeds(canal, bbox, rivers, all50).tolist())
-    assert cross not in set(_site_seeds(canal, bbox, rivers, all50, under=aqueduct).tolist())
-    # a meadow the river flows through, with a footbridge over it: the river seeds it
+
+    def seeds(site, rivers, line=None, under_min=0.0, cap="round"):
+        under = None if line is None else _raster([shapely.LineString(line).buffer(UNDER_M, cap_style=cap)], bbox)
+        return set(_site_seeds(site, bbox, rivers, all50, under=under, under_min=under_min).tolist())
+
+    assert cross in seeds(canal, rivers)
+    s = seeds(canal, rivers, [(1500, 2015), (2500, 2015)])
+    assert cross not in s and cross + 10 not in s  # nor the canal's cells over the river
+    assert cross + 100 in s  # the rest of the canal does
+    # a meadow the river flows through: a culvert under a track covers part of its way
     meadow = shapely.box(1800, 1700, 2200, 2300)
     inside = (size - 2000) * size + 2000
-    bridge = _raster([shapely.LineString([(1990, 2000), (2010, 2000)]).buffer(UNDER_M)], bbox)
-    assert inside in set(_site_seeds(meadow, bbox, rivers, all50, under=bridge).tolist())
+    assert inside in seeds(meadow, rivers, [(2000, 1900), (2000, 2100)], PIPED_MIN_M, "flat")
+    # piped all the way: it passes under the site, unless the site is just a clipped corner
+    whole = [(2000, 1650), (2000, 2350)]
+    assert inside not in seeds(meadow, rivers, whole, PIPED_MIN_M, "flat")
+    strip = shapely.box(1800, 1985, 2200, 2015)
+    assert inside in seeds(strip, rivers, whole, PIPED_MIN_M, "flat")
     # a river that flows into a lake through a culvert and ends there is not crossing it
     lake = shapely.box(1900, 2500, 2100, 3100)
     short = rivers.copy()
     short[:size - 2700, 2000] = False  # the river ends in the lake
-    culvert = _raster([shapely.LineString([(2000, 2450), (2000, 2700)]).buffer(UNDER_M)], bbox)
     end = (size - 2600) * size + 2000
-    assert end in set(_site_seeds(lake, bbox, short, all50, under=culvert).tolist())
+    assert end in seeds(lake, short, [(2000, 2450), (2000, 2700)], PIPED_MIN_M, "flat")
+
+
+def test_refine_canal_sites():
+    """A site is a canal when most of its area lies along an OSM canal."""
+    import geopandas as gpd
+    import shapely
+
+    from protected_area_watersheds.refine import _canal_sites
+
+    canal = gpd.GeoSeries([shapely.LineString([(0, 0), (1000, 0)])], crs=27700)
+    sites = gpd.GeoSeries([shapely.box(100, -15, 900, 15), shapely.box(100, -300, 900, 300),
+                           shapely.box(5000, 0, 5100, 100)], crs=27700)
+    assert _canal_sites(sites, canal).tolist() == [True, False, False]
+    assert not _canal_sites(sites, canal[:0]).any()
