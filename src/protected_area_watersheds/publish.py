@@ -6,7 +6,9 @@ import json
 import logging
 from pathlib import Path
 
+import geopandas as gpd
 import numpy as np
+import pandas as pd
 import pyarrow.parquet as pq
 import shapely
 
@@ -116,6 +118,41 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         log.info("wrote %s: %d watersheds, %d refined; %.1f MB", path.name, len(g),
                  int(g.lidar_1m.sum()), path.stat().st_size / 1e6)
     return out
+
+
+def update_refined(workdir: Path, outdir: Path, sites, simplify: float = SIMPLIFY_M,
+                   workers: int = 4) -> pd.DataFrame:
+    """Assemble only ``sites`` (indices in the refinement) and replace their rows in the
+    published layers of ``outdir``; every other row stays as it is.  Returns the sites'
+    areas before and after."""
+    workdir, outdir = Path(workdir), Path(outdir)
+    sites = sorted(int(i) for i in sites)
+    b50 = base50_dir(workdir, outdir)
+    new = assemble(workdir, b50, workers=workers, simplify=simplify, fallback=True, only=set(sites)).iloc[sites]
+    rows = []
+    for k in LAYERS:
+        g1 = new[new.layer == k].set_index("site_code")
+        if g1.empty:
+            continue
+        path = outdir / f"{k}_watersheds.parquet"
+        md = {kk.decode(): v.decode() for kk, v in (pq.read_metadata(path).metadata or {}).items()
+              if kk not in (b"geo", b"ARROW:schema", b"pandas")}
+        g = gpd.read_parquet(path)
+        at = g.site_code.isin(g1.index).values
+        g1 = g1.loc[g.site_code[at]]
+        geoms = g.geometry.values.copy()
+        before = g.watershed_area_km2.values.copy()
+        geoms[at] = g1.geometry.values
+        g = g.set_geometry(gpd.GeoSeries(geoms, crs=g.crs, index=g.index))
+        g.loc[at, "watershed_area_km2"] = np.round(shapely.area(g1.geometry.values) / 1e6, 4)
+        g.loc[at, "lidar_1m"] = ((g1.refined_windows > 0) & ~g1.seam_fallback).values
+        _write_geoparquet(g, path, md)
+        rows.append(pd.DataFrame({"layer": k, "site_code": g.site_code[at], "site_name": g.site_name[at],
+                                  "before_km2": before[at], "after_km2": g.watershed_area_km2[at],
+                                  "lidar_1m": g.lidar_1m[at], "seam_m": g1.seam_m.values}))
+        log.info("updated %s: %d of %d watersheds; %.1f MB", path.name, int(at.sum()), len(g),
+                 path.stat().st_size / 1e6)
+    return pd.concat(rows, ignore_index=True)
 
 
 def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = False,

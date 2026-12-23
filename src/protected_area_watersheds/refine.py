@@ -1344,13 +1344,14 @@ FALLBACK_SEAM_SHARE = 0.01
 
 @_gridded
 def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.0,
-             fallback: bool = False) -> gpd.GeoDataFrame:
+             fallback: bool = False, only=None) -> gpd.GeoDataFrame:
     """Combine the 50 m watersheds with the 1 m pieces, one site per task in parallel.
 
     Outside the cores of the windows that refined a site, its watershed keeps the 50 m
     geometry; inside them it is replaced by the 1 m pieces. ``simplify`` (metres) is applied
     to each assembled geometry. With ``fallback``, watersheds whose 1 m pieces still
     disagree along tile edges keep their 50 m geometry (columns ``seam_m``, ``seam_fallback``).
+    ``only`` assembles just those sites (indices); the other rows are left as their base.
     """
     rdir = Path(workdir) / "refine"
     pub = base_layer(workdir, outdir)
@@ -1361,6 +1362,8 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
         tx, ty = map(int, f.stem.split("_"))
         t = pq.read_table(f, columns=["site", "wkb"]).to_pydict()
         for s, w in zip(t["site"], t["wkb"]):
+            if only is not None and s not in only:
+                continue
             ws, wk = parts.setdefault(int(s), ([], []))
             ws.append((tx, ty))
             wk.append(w)
@@ -1373,7 +1376,7 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
               undrawn=undrawn_cores(workdir, wins))
     geoms = list(pub.geometry.values)
     if simplify > 0:
-        rest = [i for i in range(len(pub)) if i not in parts]
+        rest = [i for i in (range(len(pub)) if only is None else sorted(only)) if i not in parts]
         geoms_rest = shapely.make_valid(shapely.union(
             shapely.simplify(pub.geometry.values[rest], simplify, preserve_topology=True),
             sites.geometry.values[rest]))
@@ -2049,7 +2052,7 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
     p50 = base_layer(workdir, b50)
     tag = _exact_tag(rdir)
     rt = route_grids(workdir)
-    g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M)
+    g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M, only=set(sites) if sites is not None else None)
     seams = seam_windows(g, p50, index, workers)
     del g
     gc.collect()
@@ -2061,6 +2064,13 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
     if tag > 1:  # later passes: only the windows a site does not have yet
         prev = _exact_done(rdir)
         want = {i: {k for k in keys if (k, i) not in prev} for i, keys in want.items()}
+        if sites is not None:  # away from the site, share the paths other sites' passes stored
+            away = _away(rdir, want)
+            left = _borrow(rdir, tag, away, workers)
+            for k in set(away) - set(left):
+                for i in away[k]:
+                    want[i].discard(k)
+            log.info("exact pass %d: %d windows share stored paths", tag, len(away) - len(left))
         want = {i: keys for i, keys in want.items() if keys}
     else:
         for f in (rdir / "pieces").glob("*.parquet"):
@@ -2117,6 +2127,23 @@ def _borrow(rdir: Path, tag: int, wanted: dict, workers: int = 4) -> dict:
             np.savez(rdir / "exact" / f"{k[0]}_{k[1]}_{tag}_{900 + g // 64}.npz",
                      sites=np.asarray(ids[g:g + 64]), ref=np.asarray(latest[k][1].name))
     return {k: v for k, v in wanted.items() if k not in ok}
+
+
+def _away(rdir: Path, want: dict) -> dict:
+    """``{window: sites}`` of ``want`` (``{site: windows}``) where neither the site nor a
+    river that floods it comes near the window, so its labelling can be borrowed."""
+    geoms = gpd.read_parquet(Path(rdir) / "sites.parquet").geometry.values
+    beside = _floodplain_rivers(rdir)
+    out: dict = {}
+    for i, keys in want.items():
+        own = [geoms[i], *beside.get(i, ())]
+        for g in own:
+            shapely.prepare(g)
+        for k in keys:
+            box = shapely.box(k[0] * TILE, k[1] * TILE, k[0] * TILE + TILE, k[1] * TILE + TILE)
+            if not any(shapely.dwithin(g, box, MARGIN) for g in own):
+                out.setdefault(k, set()).add(i)
+    return out
 
 
 def _exact_done(rdir: Path) -> dict:
@@ -2900,6 +2927,7 @@ def main(argv=None) -> None:
     ap.add_argument("--limit", type=int, help="process at most this many windows")
     ap.add_argument("--windows", nargs="*", help="only these windows, as TX_TY")
     ap.add_argument("--new", type=Path, help="reseat: directory of the new 50 m layers")
+    ap.add_argument("--sites", nargs="*", help="assemble: update only these sites (layer:site_code) in outdir")
     ap.add_argument("--latest", action="store_true",
                     help="exact-join: only the sites of the latest plan (catch-up and follow-up passes)")
     a = ap.parse_args(argv)
@@ -2942,8 +2970,13 @@ def main(argv=None) -> None:
     elif a.command == "exact-join":
         join_exact(a.workdir, a.outdir, a.workers, only=_latest_only(a.workdir) if a.latest else None)
     else:
-        from .publish import write_refined
-        write_refined(a.workdir, a.outdir, workers=a.workers)
+        from .publish import update_refined, write_refined
+        if a.sites:
+            sites = gpd.read_parquet(a.workdir / "refine" / "sites.parquet", columns=["layer", "site_code"])
+            at = {f"{k}:{c}": i for i, (k, c) in enumerate(zip(sites.layer, sites.site_code))}
+            update_refined(a.workdir, a.outdir, {at[c] for c in a.sites}, workers=a.workers)
+        else:
+            write_refined(a.workdir, a.outdir, workers=a.workers)
 
 
 if __name__ == "__main__":
