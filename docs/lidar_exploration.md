@@ -583,3 +583,40 @@ prototypes did not anticipate:
 
 If the river rule should be different (for example counting a channel within 25 m of the
 site edge), only the affected sites' own tiles and one redraw pass need rerunning.
+
+## Wales and Scotland's own sites
+
+The full run above covered sites in England. The Welsh and Scottish sites (1,213 and 1,890)
+were then run as separate regions, through steps 1–8 at 50 m and one full exact labelling
+at 1 m, a rebase and a few catch-up passes, with every correction above applied.
+
+* **Coverage.** Wales has near-complete LIDAR: 1,211 of 1,213 watersheds have 1 m
+  boundaries, none fell back because of seams, and about 1% of the boundary length follows
+  50 m cells. Scotland's open LIDAR covers much less: 1,224 of 1,890 watersheds have 1 m
+  boundaries somewhere, 654 lie outside the survey and 12 fell back because of seams.
+  About 75% of the Scottish boundary length still follows 50 m cells.
+* **Rivers passing under a site.** The first Welsh layers gave the Montgomery Canal 968 km²,
+  because the canal crosses the Vyrnwy and the Rhiw on aqueducts and several streams pass
+  beneath it in culverts. The first remedy tried, leaving out any river that crossed a site
+  along mapped structures, went too far, as it counted road bridges over rivers inside
+  meadows and wetlands. The rule kept separates canal sites (at least 60% of the stretch at
+  an aqueduct or culvert) from all others (at least 80%, and 50 m, along OpenStreetMap
+  culverts) and ignores road bridges. The canal now has 59 km². Applied to England it
+  changed 16 of 4,549 watersheds, nearly all canals, and each area over 1 km² that was
+  removed meets its site at a mapped aqueduct or culvert.
+* **Stranded blocks.** Twelve Scottish riverside sites came out with areas between that of
+  their local slopes and that of the river's basin. Comparing each with the OS Open Rivers
+  channels inside the site showed that most were right: Tweedwood – Gateheugh SSSI holds
+  the Leader Water (278 km²) but not the Tweed (2,064 km²), and North Esk and West Water
+  Palaeochannels SSSI holds the West Water (128 km²) but not the North Esk. Others held
+  blocks of the river's basin with no path to the site. A re-traced 50 m base starts from
+  every cell the 1 m answer assigns to the site, so a block beyond a survey gap, which
+  answers from that base, kept itself alive. The blocks are now found on the 50 m flow grid
+  and removed (24 blocks in 18 watersheds, 1,051 km²; and 77 km² from Carn Gafallt SSSI in
+  Wales). In every case found, in all three countries, the river leaving the block passes
+  outside the site.
+* **The same fault in England.** 35 English watersheds hold such blocks, 14 of them mostly
+  block (Portholme, Grimley Brick Pits, Walthamstow Marshes, Rye Meads, Geldeston Meadows,
+  Thatcham Reed Beds and Kennet Valley Alderwoods among them). Many are floodplain meadows
+  and wetlands beside a large river, where a strict reading of the river rule leaves only
+  local slopes although the river can flood the site. They were left as they are.

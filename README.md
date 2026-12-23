@@ -2,41 +2,50 @@
 
 Watersheds (upslope contributing areas) for **every Special Protection Area (SPA), Special
 Area of Conservation (SAC), Ramsar site and Site of Special Scientific Interest (SSSI) in
-England**, derived from the Ordnance Survey **Terrain 50** digital terrain model, with every
-watershed boundary redrawn at **1 m** (method, step 9) from the Environment Agency's **LIDAR
-Composite DTM** in England (gaps filled from newer EA LIDAR), the **Welsh Government LiDAR
-DTM** in Wales and the **Scottish Public Sector LiDAR DTM** in Scotland, except 103
-watersheds (mostly estuary, coastal and offshore sites' basins) that keep a 50 m boundary.
+England, Wales and Scotland**: 7,652 in all, derived from the Ordnance Survey **Terrain 50**
+digital terrain model. Boundaries are then redrawn at **1 m** (method, step 9) wherever open
+LIDAR exists: the Environment Agency's **LIDAR Composite DTM** in England (gaps filled from
+newer EA LIDAR), the **Welsh Government LiDAR DTM** in Wales and the **Scottish Public Sector
+LiDAR DTM** in Scotland. Nearly every English and Welsh watershed has 1 m boundaries. The
+Scottish survey covers only part of the country: a third of Scottish watersheds keep a 50 m
+boundary, many others are 1 m only in part, and about three-quarters of the total Scottish
+boundary length still follows 50 m cells.
 
 Each watershed is the land that drains, by overland flow, into **any part of the protected
 area polygon**, not only into one outlet point. It is unioned with the site polygon itself.
 
 **[Explore the watersheds on the interactive map →](https://borealsole.github.io/protected-area-watersheds/)**
 
-![Overview of the four output layers](docs/overview.png)
+![Overview of the four English output layers](docs/overview.png)
 
 ## Outputs
 
-Four layers in [`outputs/`](outputs/), in British National Grid (EPSG:27700), with one row
-per site, as **GeoParquet** (v1.1, zstd). The [web map](#web-map) also offers each layer as a
+Four layers for each country in [`outputs/`](outputs/), in British National Grid
+(EPSG:27700), with one row per site, as **GeoParquet** (v1.1, zstd). The [web map](#web-map) also offers each layer as a
 **GeoPackage** (identical content, for software that cannot read GeoParquet, e.g. ArcGIS or
 QGIS before 3.30). The GeoPackages are too large to keep in git, so the web map build makes them
 and offers them zipped (about a quarter of the size); to make them locally, run
 `python -m protected_area_watersheds.publish gpkg` (add `--zip` for the zipped copies).
 
-| File | Sites |
-|---|---|
-| `outputs/spa_watersheds.parquet` | 88 Special Protection Areas |
-| `outputs/sac_watersheds.parquet` | 260 Special Areas of Conservation |
-| `outputs/ramsar_watersheds.parquet` | 73 Ramsar sites |
-| `outputs/sssi_watersheds.parquet` | 4,128 Sites of Special Scientific Interest |
+| File | England (`outputs/`) | Wales (`outputs/wales/`) | Scotland (`outputs/scotland/`) |
+|---|---|---|---|
+| `spa_watersheds.parquet` (Special Protection Areas) | 88 | 21 | 164 |
+| `sac_watersheds.parquet` (Special Areas of Conservation) | 260 | 95 | 253 |
+| `ramsar_watersheds.parquet` (Ramsar sites) | 73 | 10 | 51 |
+| `sssi_watersheds.parquet` (Sites of Special Scientific Interest) | 4,128 | 1,087 | 1,422 |
+| **All sites** | **4,549** | **1,213** | **1,890** |
+| with 1 m boundaries (`lidar_1m`) | 4,518 | 1,211 | 1,224 |
+
+A site that crosses a border is in both countries' files, with the polygon each country's
+agency publishes.
 
 | Column | Meaning |
 |---|---|
 | `designation` | designation type |
-| `site_code` | Natural England site code (`spa_code`, `sac_code`, `code` or `ref_code` in the source) |
+| `site_code` | the publishing agency's site code (in England `spa_code`, `sac_code`, `code` or `ref_code` in the source) |
 | `site_name` | site name |
-| `ne_url` | the site's page on Natural England's [Designated Sites View](https://designatedsites.naturalengland.org.uk/) |
+| `ne_url` (England) | the site's page on Natural England's [Designated Sites View](https://designatedsites.naturalengland.org.uk/) |
+| `site_url` (Wales, Scotland) | the site's page: NatureScot's [SiteLink](https://sitelink.nature.scot/) or, for Welsh SACs, JNCC; empty for other Welsh sites |
 | `site_area_ha` | area of the (dissolved) site polygon |
 | `site_cells` | number of 50 m DEM cells representing the site (steps 1–8) |
 | `clipped_cells` | site cells dropped because they only clip a passing river (see method, step 4) |
@@ -48,10 +57,10 @@ and offers them zipped (about a quarter of the size); to make them locally, run
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
 | `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
-| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). `False` for 25 watersheds where neighbouring 1 m tiles still disagreed, which keep a 50 m boundary (step 9, *Seam fallback*), and for 6 that lie outside the LIDAR coverage or are the site itself |
+| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). The rest of the boundary, where there is no LIDAR, follows 50 m cells. `False` where neighbouring 1 m tiles still disagreed (step 9, *Seam fallback*: 25 watersheds in England and 12 in Scotland), and for watersheds outside the LIDAR coverage or that are only the site itself (6 in England, 2 in Wales, 654 in Scotland) |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
-For SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
+In England, for SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
 SSSIs it is not: the page is `S` followed by the source's `hyperlink` field, which differs
 from `ref_code` (for example, Abberton Reservoir SSSI is `ref_code` 1001673 but page
 `S1001904`). `ne_url` already applies this.
@@ -322,6 +331,17 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
     * **Estuary bases.** The re-trace of *Rebase* follows the 50 m land flow grid, which
       cannot follow a route through an estuary, so these runs do not apply it to sites that
       receive water through an estuary or coastal water.
+    * **Stranded blocks.** Beyond a gap in the LIDAR the redraw takes the 50 m answer, so
+      part of the basin of a river that passes *beside* a site could survive there, cut off
+      from the site by ground that the 1 m model says does not drain to it. A block that
+      touches no part of the site is removed if its outlet crosses more than three 50 m
+      cells outside the watershed on its way to the site and no mapped river leaving it
+      runs inside the site ([`stranded.py`](src/protected_area_watersheds/stranded.py)).
+      That removed 24 blocks from 18 Scottish watersheds (for example 907 km² of the Earn
+      basin from Carey SSSI, on the river's bank, and 39 km² of the upper Jed Water from
+      Jedwater Woodlands SSSI) and one from Carn Gafallt SSSI in Wales (77 km²). Old Pulford
+      Brook Meadows SSSI in Wales and 35 watersheds in England still have such blocks (see
+      caveats).
 
 ### Validation
 
@@ -338,13 +358,20 @@ Flow accumulation from the same grid, compared with published
 | Eden at Sheepmount | 2,282 | 2,287 |
 | Ouse at Skelton | 3,307 | 3,315 |
 
-Every output geometry is valid, every site code appears exactly once, and every site
-polygon lies entirely within its watershed.
+In every country's files, every output geometry is valid, every site code appears once per
+layer, and every site polygon lies entirely within its watershed.
 
-Against the 50 m watersheds (steps 1–8), the 1 m area of a refined watershed is within 1%
-for 24% of sites and within 10% for 59%. 528 shrank by more than half and 147 more
-than doubled, mostly through the river rule (step 9, *Rebase*). In the Leighton Moss test
-window, the 1 m watersheds match the Environment Agency's own 1 m flow grid to an
+Against the 50 m watersheds (steps 1–8), the area of a watershed with 1 m boundaries changed
+as follows, mostly through the river rule (step 9, *Rebase*). Scotland changed least because
+its boundaries are partly still at 50 m:
+
+| | within 1% | within 10% | shrank by more than half | more than doubled |
+|---|---|---|---|---|
+| England | 24% | 59% | 530 | 144 |
+| Wales | 27% | 65% | 109 | 29 |
+| Scotland | 58% | 86% | 25 | 8 |
+
+ In the Leighton Moss test window, the 1 m watersheds match the Environment Agency's own 1 m flow grid to an
 area-weighted IoU of 0.98 once culverts are opened
 ([`docs/lidar_exploration.md`](docs/lidar_exploration.md)).
 
@@ -367,6 +394,11 @@ joining, most of it the first join. The Wales, Scotland and gap passes took abou
 hours of labelling (about 8,300 tile downloads) and about 20 hours of joining. The culvert,
 band and sea-end passes took about 25 hours of labelling (about 14,000 tile downloads)
 and about 38 hours of joining. The final assembly takes about 15 minutes.
+
+Wales and Scotland needed one full labelling pass (1,527 and 2,248 windows), a rebase and
+a few small catch-up passes. Wales took about 19 hours of labelling, some of it repeated
+once the rule for rivers passing under a site was settled, and about 5 hours of joining.
+Scotland took about 15 and 2 hours.
 
 ## Web map
 
@@ -426,7 +458,26 @@ The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
 `api.os.uk` and the OS download host it redirects to, and for Scotland to
 `services1.arcgis.com` (NatureScot) and `map.sepa.org.uk` (SEPA).
 
-The 1 m refinement (step 9) runs after that, from the same `--workdir`:
+The 1 m refinement (step 9) runs after that, from the same `--workdir`. The commands below are
+those England went through, as the method was developed. A new region needs only this
+sequence, in which the `exact-plan`, `exact-run`, `exact-join --latest` and `assemble` round
+is repeated until few seams remain:
+
+```bash
+r() { python -m protected_area_watersheds.refine "$@" --workdir work_wales --workers 4; }
+r start --outdir outputs/wales          # keeps a copy of the 50 m layers, plans every window
+r exact-run --outdir outputs/wales
+r exact-join --outdir outputs/wales
+r start-rebase --outdir outputs/wales   # re-traces the 50 m bases, plans what they add
+r exact-run --outdir outputs/wales
+r exact-join --outdir outputs/wales --latest
+r assemble --outdir outputs/wales
+# catch-up round: exact-plan, exact-run, exact-join --latest, assemble
+python -m protected_area_watersheds.stranded prune --workdir work_wales --outdir outputs/wales
+r assemble --outdir outputs/wales
+```
+
+England's run:
 
 ```bash
 python -m protected_area_watersheds.refine run --workdir work --outdir outputs --workers 4
@@ -549,10 +600,17 @@ Tests: `pip install -e .[test] && pytest`.
   deserve a check. See [`docs/lidar_exploration.md`](docs/lidar_exploration.md) for the
   tests behind the method.
 * **Outside the LIDAR coverage** boundaries stay at 50 m, uncertain to about half a cell.
-  Coverage is near complete in England and Wales but patchy in the Scottish Borders and
-  Dumfriesshire: about a quarter of the River Tweed basin's boundary (142 of 603 km)
-  follows 50 m cells through survey gaps, and similar stretches remain in the Solway
-  basins.
+  Coverage is near complete in England and Wales (about 1% of the boundary length of
+  watersheds with 1 m boundaries follows 50 m cells) but not in Scotland (about 75%).
+  Much of the Highlands and Islands has no open LIDAR, and it is patchy in the Borders and
+  Dumfriesshire. `lidar_1m = True` means that some of the boundary is at 1 m, not all of it.
+* **Stranded blocks.** 35 watersheds in England, and Old Pulford Brook Meadows SSSI in Wales,
+  hold a block of a river basin that is cut off from the site, because the river passes
+  beside the site and not through it (step 10). In 14 of them the block is most of the
+  watershed, for example Portholme SAC (2,617 km² of the Great Ouse), Grimley Brick Pits
+  SSSI (4,818 km² of the Severn), Rye Meads SSSI and Walthamstow Marshes SSSI (the Lea).
+  Many of these sites are floodplain meadows and wetlands that the river can flood, so the
+  blocks were left in place. List them with `python -m protected_area_watersheds.stranded scan`.
 * **Riverside sites.** A site includes a river's upstream catchment only if the river's
   mapped channel (OS Open Rivers) runs inside the site polygon at 1 m (step 9, *Rebase*).
   Floodplain meadows and marshes beside a large river, but not containing its channel,
@@ -579,16 +637,19 @@ Tests: `pip install -e .[test] && pytest`.
 ## Licence
 
 * **Code:** MIT, see [`LICENSE`](LICENSE).
-* **Data in `outputs/`:** derived from Natural England, Ordnance Survey, Environment Agency,
-  Natural Resources Wales, Welsh Government and Scottish Government data under the
+* **Data in `outputs/`:** derived from Natural England, Natural Resources Wales, NatureScot,
+  Ordnance Survey, Environment Agency, Scottish Environment Protection Agency (SEPA), Welsh
+  Government and Scottish Government data under the
   [Open Government Licence v3.0](https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/).
-  The 1 m boundaries also used culverts, bridges, roads, railways and waterways from OpenStreetMap
+  The 1 m boundaries also used culverts, bridges, canals, aqueducts, roads, railways and waterways from OpenStreetMap
   ([ODbL v1.0](https://opendatacommons.org/licenses/odbl/1-0/)), read from the Overture Maps
   release. No OpenStreetMap data is included in the outputs, so they are a *Produced Work* under
   the ODbL: they carry its notice, and share-alike does not apply to them.
   When using the data, you must include this attribution:
 
   > © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
+  > Contains NatureScot information licensed under the Open Government Licence v3.0.
+  > Contains SEPA data © Scottish Environment Protection Agency and database right 2026. All rights reserved.
   > Contains OS data © Crown copyright and database right 2026.
   > Contains Environment Agency information © Environment Agency and/or database right 2026.
   > Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights
@@ -599,11 +660,12 @@ Tests: `pip install -e .[test] && pytest`.
   > Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.
   > Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.
   > River Obstacles © Environment Agency copyright and/or database right 2021.
+  > Obstacles to fish passage: © Scottish Environment Protection Agency and database right (OGL).
   > © OpenStreetMap contributors. © Overture Maps Foundation.
   > Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
 
   See [`outputs/LICENCE.md`](outputs/LICENCE.md) for the full source list. The watersheds are
   a modelled product: they are not an official boundary, and no endorsement by Natural
-  England, Ordnance Survey, the Environment Agency, Natural Resources Wales, the Welsh
-  Government, the Scottish Government, the Rivers
-  Trust, OpenStreetMap or the Overture Maps Foundation is implied.
+  England, Natural Resources Wales, NatureScot, Ordnance Survey, the Environment Agency, the
+  Scottish Environment Protection Agency, the Welsh Government, the Scottish Government, the
+  Rivers Trust, OpenStreetMap or the Overture Maps Foundation is implied.
