@@ -826,3 +826,52 @@ def test_refine_canal_sites():
                            shapely.box(5000, 0, 5100, 100)], crs=27700)
     assert _canal_sites(sites, canal).tolist() == [True, False, False]
     assert not _canal_sites(sites, canal[:0]).any()
+
+
+def _links(*lines, form="inlandRiver"):
+    """Open Rivers style links joined end to end within each line."""
+    import geopandas as gpd
+
+    rows = []
+    for n, pts in enumerate(lines):
+        for k in range(len(pts) - 1):
+            rows.append(dict(form=form, flow_direction="in direction", start_node=f"{n}.{k}",
+                             end_node=f"{n}.{k + 1}", geometry=shapely.LineString(pts[k:k + 2])))
+    return gpd.GeoDataFrame(rows, crs=27700)
+
+
+def test_stranded_block_followed_down_the_flow_grid():
+    """A block upstream of land outside the watershed is stranded; the path's gap is counted
+    in 50 m cells and ends at the site."""
+    from protected_area_watersheds import stranded
+
+    nr = nc = 40
+    d8 = np.full(nr * nc, 2, np.uint8)  # everything flows south
+    acc = np.repeat(np.arange(1, nr + 1), nc)
+    grid = dict(x0=0, y1=nr * 50, nr=nr, nc=nc, d8=d8, acc=acc, sea=np.zeros(nr * nc, bool), water=None)
+    site = shapely.box(500, 0, 1000, 300)
+    block = shapely.box(500, 1500, 1000, 2000)
+    near = shapely.box(500, 0, 1000, 600)
+    geom = shapely.union(block, near)
+    assert len(stranded.blocks(geom)) == 2
+    gap, meets = stranded.follow_outlet(block, geom, site, grid)
+    assert meets == "watershed" and gap == 18  # 1,500 m down to 600 m
+    gap, meets = stranded.follow_outlet(block, shapely.union(block, site), site, grid)
+    assert meets == "site" and gap > stranded.GAP_CELLS
+    # tidal water on the way ends the path there
+    grid["sea"] = np.repeat(np.arange(nr) == 20, nc)
+    assert stranded.follow_outlet(block, geom, site, grid)[1] == "tidal"
+
+
+def test_stranded_block_kept_when_its_river_runs_inside_the_site():
+    from protected_area_watersheds import stranded
+
+    site = shapely.box(0, 0, 100, 100)
+    block = shapely.box(0, 500, 100, 600)
+    through = _links([(50, 550), (50, 300), (50, -50)])
+    beside = _links([(50, 550), (150, 300), (150, -50)])
+    assert stranded.Rivers(through).inside_m(block, site) == 100
+    assert stranded.Rivers(beside).inside_m(block, site) == 0
+    # flowing the other way, the river never comes down to the site; a canal never counts
+    assert stranded.Rivers(through.assign(flow_direction="in opposite direction")).inside_m(block, site) == 0
+    assert stranded.Rivers(_links([(50, 550), (50, -50)], form="canal")).inside_m(block, site) == 0
