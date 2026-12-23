@@ -22,7 +22,10 @@ site) is connected to it if
   such, or, if at least :data:`WOOD_FLOOD_SHARE` of it floods, as wet habitat or woodland; and
 * it is not a river itself (:func:`river_site`), nor one of :data:`LEAVE`.
 
-Sites that rivers reach through tidal water (``via_sea``) keep the freshwater-route rule.
+A river's catchment is traced on the grid of the freshwater-route rule, which follows river
+water down through tidal reaches and never up them, so a marsh beside a tidal river gets the
+land upstream of it and nothing from the estuary below; such a site is then ``via_sea``.  Sites
+that were ``via_sea`` already keep that rule's answer and are not tested.
 
 Flood zones: Environment Agency *Flood Map for Planning - Flood Zones* (zone 3,
 without what only the sea floods), Natural Resources Wales *Flood Zones - Rivers* (zone 3) and SEPA *River Flooding - Medium
@@ -51,7 +54,7 @@ import shapely
 from rasterio.features import rasterize
 from rasterio.transform import from_origin
 
-from .hydrology import upstream_cells
+from .hydrology import NODATA, upstream_cells
 from .stranded import Rivers, _grid, read_rivers, scan
 
 log = logging.getLogger(__name__)
@@ -85,21 +88,36 @@ LEAVE = {
     ("sssi", "1362"): "dry woodland on the bank",  # River Lyon Bank
     ("sssi", "1533"): "dry woodland on the bank",  # Thistle Brig
     ("sssi", "1002099"): "rock exposure",  # Temeside
+    ("sssi", "1002881"): "geological site",  # Adventurers' Land
 }
 # Wetlands that the habitat inventories map only in part.
 WETLAND = {
     ("sssi", "1042"): "fen in a former loch",  # Loch of Winless
     ("sssi", "1002867"): "gravel pits",  # Attenborough
     ("sssi", "1000509"): "gravel pits",  # Wraysbury and Hythe End
+    ("spa", "UK9012171"): "gravel pits",  # South West London Waterbodies
+    ("ramsar", "UK11065"): "gravel pits",
+    ("sssi", "1002026"): "gravel pits",  # Cotswold Water Park
+    ("sssi", "1002943"): "gravel pits",  # Deeping
+    ("sssi", "1003229"): "flood meadow",  # Fulford Ings
+    ("sssi", "1003308"): "flood meadow",  # Naburn Marsh
+    ("sssi", "1007188"): "flood meadow",  # Racecourse Meadow
+    ("sssi", "1002778"): "wet woodland",  # Alder Carr
+    ("sssi", "1002847"): "wet woodland",  # Thriplow Peat Holes
+    ("sac", "UK0012789"): "inland salt marsh",  # Pasturefields
+    ("sssi", "1002313"): "inland salt marsh",
+    ("sac", "UK0012816"): "river gravels",  # Tyne and Allen
+    ("sssi", "1003670"): "river gravels",  # Wharmley Riverside
 }
 
 # What counts as floodplain or wetland habitat, and as woodland, in each country's inventory:
-# words in the main habitat (England), Phase 1 codes (Wales), EUNIS codes (Scotland).
+# words in the main habitat (England), Phase 1 codes (Wales), EUNIS codes (Scotland).  Blanket and
+# raised bogs are left out: rain feeds them, not rivers.
 HABITATS = {
-    "england": (("grazing marsh", "lowland meadow", "fen", "reedbed", "purple moor", "hay meadow", "raised bog",
+    "england": (("grazing marsh", "lowland meadow", "fen", "reedbed", "purple moor", "hay meadow",
                  "saltmarsh"), ("woodland",)),
-    "wales": (("B.2.1", "B.5", "D.5", "E.1.6.2", "E.1.7", "E.2", "E.3", "F.", "G.1", "H.2"), ("A.1", "A.2")),
-    "scotland": (("A2.5", "C1", "C3", "D", "E2.1", "E3", "F9", "G1.1", "G1.2", "G1.4", "G1.51"), ("G1", "F3")),
+    "wales": (("B.2.1", "B.5", "D.5", "E.2", "E.3", "F.", "G.1", "H.2"), ("A.1", "A.2")),
+    "scotland": (("A2.5", "C1", "C3", "D2", "D4", "D5", "E2.1", "E3", "F9", "G1.1", "G1.2", "G1.4", "G1.51"), ("G1", "F3")),
 }
 PHI = ("https://environment.data.gov.uk/spatialdata/priority-habitat-inventory-england/wfs",
        "dataset-92b43165-0dd0-4e69-a712-1e49bb5aa0d0:Priority_Habitat_Inventory_England")
@@ -194,14 +212,22 @@ def _split(b, size: int = 5000) -> list[tuple]:
     return [(x0, y0, x1, y1) for x0, x1 in zip(xs, xs[1:]) for y0, y1 in zip(ys, ys[1:])]
 
 
-def _around(what, region: str, sites: np.ndarray, margin: float, cache: Path) -> gpd.GeoDataFrame:
+def _around(what, region: str, sites: np.ndarray, margin: float, cache: Path, near=None) -> gpd.GeoDataFrame:
     """``what(session, region, box)`` around each part of ``sites``; each box is cached, so a
-    run cut short resumes."""
+    run cut short resumes.  Of a large site, only the pieces within :data:`LOCAL_M` of the
+    lines ``near`` are read."""
     cache.mkdir(parents=True, exist_ok=True)
     m = margin
     boxes = shapely.box(*(shapely.bounds(shapely.get_parts(sites)) + [-m, -m, m, m]).T)
     boxes = [tuple(int(round(v)) for v in b) for b in shapely.bounds(shapely.get_parts(shapely.union_all(boxes)))]
     boxes = [q for b in boxes for q in _split(b)]
+    if near is not None:
+        tiles = shapely.box(*np.array(boxes).T)
+        ok = np.zeros(len(tiles), bool)
+        ok[shapely.STRtree(tiles).query(near, predicate="dwithin", distance=LOCAL_M + margin)[1]] = True
+        ground = np.zeros(len(tiles), bool)
+        ground[shapely.STRtree(tiles).query(shapely.get_parts(sites), predicate="dwithin", distance=margin)[1]] = True
+        boxes = [b for b, k in zip(boxes, ok & ground) if k]
     session = requests.Session()
 
     def one(b):
@@ -262,7 +288,9 @@ def feeder(k: int, rivers: Rivers, grid: dict) -> tuple[int, float]:
 
 
 def passing(site, watershed, rivers: Rivers, grid: dict) -> list[int]:
-    """The links beside ``site`` that its ``watershed`` does not hold."""
+    """The links beside ``site`` that its ``watershed`` does not hold: it covers under half of
+    the points beside the site, or is itself under half the size of the link's catchment (then
+    it holds the banks beside the site, not the river)."""
     shapely.prepare(site)
     k = rivers.tree.query(site, predicate="dwithin", distance=RIVER_M)
     k = k[~rivers.canal[k]]
@@ -276,8 +304,12 @@ def passing(site, watershed, rivers: Rivers, grid: dict) -> list[int]:
     shapely.prepare(watershed)
     held = np.bincount(which[near][shapely.contains(watershed, pts[near])], minlength=len(k))
     beside = np.bincount(which[near], minlength=len(k))
-    return sorted(j for j in map(int, k[(beside > 0) & (held < 0.5 * beside)])
-                  if feeder(j, rivers, grid)[1] >= MIN_KM2)
+    out = []
+    for j, h, n in zip(map(int, k), held, beside):
+        km2 = feeder(j, rivers, grid)[1] if n else 0.0
+        if km2 >= MIN_KM2 and (h < 0.5 * n or watershed.area / 1e6 < 0.5 * km2):
+            out.append(j)
+    return sorted(out)
 
 
 def through(area, k: int, rivers: Rivers, grid: dict) -> bool:
@@ -343,26 +375,60 @@ def _cover(d: gpd.GeoDataFrame, site) -> float:
     return min(float(a / site.area), 1.0)
 
 
-def new_land(line, watershed, grid: dict, work: dict) -> tuple[float, float]:
-    """The 50 m catchment (km2) of a stretch of river, and the part ``watershed`` lacks."""
-    if "visited" not in work:
-        water = grid["water"]
-        work.update(visited=np.zeros(grid["d8"].size, np.uint8), queue=np.zeros(grid["d8"].size, np.int32),
-                    block=(np.asarray(water) != 0).astype(np.uint8) if water is not None
-                    else np.zeros(grid["d8"].size, np.uint8))
-    pts, _ = _points(np.atleast_1d(line))
+def _cells(pts, grid: dict) -> np.ndarray:
+    """The 50 m cell of each point, or -1 outside the grid."""
     c = ((shapely.get_x(pts) - grid["x0"]) // 50).astype(np.int64)
     r = ((grid["y1"] - shapely.get_y(pts)) // 50).astype(np.int64)
     ok = (r >= 0) & (r < grid["nr"]) & (c >= 0) & (c < grid["nc"])
-    n = upstream_cells(grid["d8"], grid["nr"], grid["nc"], np.unique(r[ok] * grid["nc"] + c[ok]),
-                       work["visited"], work["queue"], work["block"])
-    if not n:
-        return 0.0, 0.0
-    r, c = np.divmod(work["queue"][:n].astype(np.int64), grid["nc"])
+    return np.where(ok, r * grid["nc"] + c, -1)
+
+
+def stretch(line, link, grid: dict):
+    """The part of ``line``, a piece of river ``link``, that runs on the link's own 50 m cells:
+    where it meets a much larger river, it can touch that river's cells."""
+    cells = _cells(_points(np.atleast_1d(link))[0], grid)
+    limit = max(FEED_RATIO * np.quantile(grid["acc"][cells[cells >= 0]], 0.75) * 0.0025, MIN_KM2) if (
+        cells >= 0).any() else MIN_KM2
+    out = []
+    for part in shapely.get_parts(line):
+        if shapely.get_type_id(part) != 1 or part.length == 0:
+            continue
+        xy = shapely.get_coordinates(shapely.segmentize(part, STEP_M))
+        # every cell the line crosses holds a corner of the 10 m box round one of its points
+        ok = np.ones(len(xy), bool)
+        for dx, dy in ((-1, -1), (-1, 1), (1, -1), (1, 1)):
+            cells = _cells(shapely.points(xy + np.array([dx, dy]) * STEP_M / 2), grid)
+            ok &= (cells >= 0) & (grid["acc"][np.maximum(cells, 0)] * 0.0025 <= limit)
+        edge = np.flatnonzero(np.diff(np.r_[False, ok, False].astype(int)))
+        out += [shapely.linestrings(xy[a:b]) for a, b in zip(edge[::2], edge[1::2]) if b - a > 1]
+    return shapely.multilinestrings(out) if out else shapely.MultiLineString()
+
+
+def new_land(line, watershed, grid: dict, work: dict) -> tuple[float, float, bool]:
+    """The 50 m catchment (km2) of a stretch of river, the part ``watershed`` lacks, and
+    whether over :data:`MIN_KM2` of it comes down through tidal water."""
+    if "visited" not in work:
+        n = grid["d8"].size
+        work.update(visited=np.zeros(n, np.uint8), queue=np.zeros(n, np.int32), open=np.zeros(n, np.uint8),
+                    water=(np.asarray(grid["water"]) != 0).astype(np.uint8) if grid["water"] is not None else None)
+    seeds = np.unique(_cells(_points(shapely.get_parts(line))[0], grid))
+    seeds = seeds[seeds >= 0]
+
+    def trace(block):
+        n = upstream_cells(grid["route"], grid["nr"], grid["nc"], seeds, work["visited"], work["queue"], block)
+        cells = work["queue"][:n].astype(np.int64)
+        return cells[(grid["sea"][cells] == 0) & (grid["d8"][cells] != NODATA)]
+
+    direct = trace(work["water"]).size if work["water"] is not None else None
+    cells = trace(work["open"])
+    if not cells.size:
+        return 0.0, 0.0, False
+    r, c = np.divmod(cells, grid["nc"])
     r0, c0 = r.min(), c.min()
     held = rasterize([watershed], out_shape=(int(r.max() - r0 + 1), int(c.max() - c0 + 1)),
                      transform=from_origin(grid["x0"] + c0 * 50, grid["y1"] - r0 * 50, 50, 50), dtype="uint8")
-    return n * 0.0025, float((held[r - r0, c - c0] == 0).sum()) * 0.0025
+    return (cells.size * 0.0025, float((held[r - r0, c - c0] == 0).sum()) * 0.0025,
+            direct is not None and (cells.size - direct) * 0.0025 >= MIN_KM2)
 
 
 _F: dict = {}
@@ -388,12 +454,14 @@ def _flooded_site(i: int) -> list[dict]:
         reach, new = shapely.buffer(area, RIVER_M), []
         for k in used:
             f, _ = feeder(k, rivers, grid)
-            line = shapely.intersection(rivers.geom[k], reach)
+            line = stretch(shapely.intersection(rivers.geom[k], reach), rivers.geom[k], grid)
             if f != k:
-                line = shapely.union(line, rivers.geom[f])
-            km2, extra = new_land(line, _F["sheds"][i], grid, _F["work"])
+                line = shapely.union(line, stretch(rivers.geom[f], rivers.geom[f], grid))
+            if line.is_empty:
+                continue
+            km2, extra, tidal = new_land(line, _F["sheds"][i], grid, _F["work"])
             if extra >= max(MIN_KM2, NEW_SHARE * km2):
-                new.append((k, line, km2, extra))
+                new.append((k, line, km2, extra, tidal))
         if new:
             out.append(dict(site=i, area=area, flooded=share, new=new))
     return out
@@ -421,7 +489,8 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
     log.info("%d sites have a river beside them that their watershed does not hold", len(links))
     cand = sorted(links)
     _F.update(links=links, work={},
-              zones=_around(_zones, region, geoms[cand], RIVER_M + 50, workdir / "floodzones").geometry)
+              zones=_around(_zones, region, geoms[cand], RIVER_M + 50, workdir / "floodzones",
+                             _F["rivers"].geom[sorted({k for v in links.values() for k in v})]).geometry)
     _F["zones"].sindex
     with get_context("fork").Pool(min(workers, 3)) as pool:  # each holds its own work grids
         found = [a for got in pool.imap_unordered(_flooded_site, cand, chunksize=1) for a in got]
@@ -443,12 +512,12 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
                          watershed_km2=pub.watershed_area_km2.iloc[i], river_km2=max(v[2] for v in new),
                          new_km2=max(v[3] for v in new), area_ha=f["area"].area / 1e4,
                          site_ha=geoms[i].area / 1e4, flooded=share, wet_habitat=a, woodland=b,
-                         connect=not why, reason=why,
+                         tidal=any(v[4] for v in new), connect=not why, reason=why,
                          rivers=", ".join(sorted({rivers.name[v[0]] for v in new if rivers.name[v[0]]}))))
         if not why:
-            out += [dict(site=i, geometry=v[1]) for v in new]
+            out += [dict(site=i, tidal=v[4], geometry=v[1]) for v in new]
     _F.clear()
-    t = gpd.GeoDataFrame(out, columns=["site", "geometry"], geometry="geometry", crs=27700)
+    t = gpd.GeoDataFrame(out, columns=["site", "tidal", "geometry"], geometry="geometry", crs=27700)
     t.to_parquet(rdir / "floodplain_rivers.part")
     os.replace(rdir / "floodplain_rivers.part", rdir / "floodplain_rivers.parquet")
     log.info("%d floodplain or wetland sites are flooded by a river beside them", t.site.nunique())

@@ -2276,19 +2276,21 @@ def plan_floodplain(workdir: Path, outdir: Path, workers: int = 4) -> int:
         index = set(pickle.load(f)["index"])
     p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values.copy()
     sites = gpd.read_parquet(rdir / "sites.parquet").geometry.values
-    d8 = np.load(next(workdir.glob("d8_*.npy")), mmap_mode="r").reshape(-1)
-    water = _water50(workdir)
-    block = (np.asarray(water).reshape(-1) != 0).astype(np.uint8) if water is not None else np.zeros(d8.size, np.uint8)
-    visited, queue = np.zeros(d8.size, np.uint8), np.zeros(d8.size, np.int32)
+    d8, sea = (np.asarray(a).reshape(-1) for a in _coarse(workdir))
+    rt = route_grids(workdir)  # down through tidal reaches, never up them (step 7)
+    route = rt["route"] if rt is not None else d8
+    block, visited, queue = np.zeros(d8.size, np.uint8), np.zeros(d8.size, np.uint8), np.zeros(d8.size, np.int32)
     grid = _grid()
     for i, lines in beside.items():
         xy = np.concatenate([shapely.get_coordinates(shapely.segmentize(g, 10.0)) for g in lines])
         r, c = GRID_TOPC - 1 - (xy[:, 1] // CELL).astype(np.int64), (xy[:, 0] // CELL).astype(np.int64)
         ok = (r >= 0) & (r < GRID_R) & (c >= 0) & (c < GRID_C)
-        n = upstream_cells(d8, GRID_R, GRID_C, np.unique(r[ok] * GRID_C + c[ok]), visited, queue, block)
+        n = upstream_cells(route, GRID_R, GRID_C, np.unique(r[ok] * GRID_C + c[ok]), visited, queue, block)
+        cells = queue[:n].astype(np.int64)
+        cells = cells[(sea[cells] == 0) & (d8[cells] != NODATA)]  # open sea is never drawn
         old = p50[i].area / 1e6
-        if n:
-            p50[i] = shapely.make_valid(shapely.union(p50[i], cells_to_polygon(queue[:n], grid)))
+        if cells.size:
+            p50[i] = shapely.make_valid(shapely.union(p50[i], cells_to_polygon(cells, grid)))
         log.info("floodplain: site %d %.1f -> %.1f km2", i, old, p50[i].area / 1e6)
     rb = rdir / "rebase.parquet"
     old = pq.read_table(rb).to_pydict() if rb.exists() else {"site": [], "wkb": []}

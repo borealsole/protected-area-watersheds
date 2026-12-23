@@ -182,8 +182,8 @@ def _grid(workdir: Path) -> dict:
     d8 = newest("d8_*.npy")
     tag = d8.stem.split("_", 1)[1]
     load = lambda p: np.load(p, mmap_mode="r").reshape(-1)  # noqa: E731
-    water = newest("water_*.npy")
-    return dict(x0=x0, y1=y1, nr=(y1 - y0) // CELL, nc=(x1 - x0) // CELL, d8=load(d8),
+    water, route = newest("water_*.npy"), newest("route_*.npy")
+    return dict(route=load(route or d8), x0=x0, y1=y1, nr=(y1 - y0) // CELL, nc=(x1 - x0) // CELL, d8=load(d8),
                 acc=load(workdir / f"acc_{tag}.npy"), sea=load(workdir / f"sea_{tag}.npy"),
                 water=load(water) if water else None)
 

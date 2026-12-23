@@ -96,6 +96,18 @@ def _floodplain_md(workdir: Path, md: dict) -> None:
             md["attribution"] += " " + credit
 
 
+def _tidal(workdir: Path, layer: str) -> set:
+    """Codes of the ``layer`` sites that a river floods from beside them through a tidal
+    reach (:mod:`.floodplain`): their water comes through tidal water, so ``via_sea``."""
+    f = Path(workdir) / "refine" / "floodplain_rivers.parquet"
+    if not f.exists():
+        return set()
+    t = pq.read_table(f).to_pandas()
+    sites = pq.read_table(f.with_name("sites.parquet"), columns=["layer", "site_code"]).to_pandas()
+    s = sites.loc[t.site[t.tidal].unique()] if "tidal" in t else sites[:0]
+    return set(s.site_code[s.layer == layer])
+
+
 def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                   workers: int = 4) -> dict[str, Path]:
     from .regions import region_of
@@ -125,6 +137,7 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         cols = [c for c in g.columns if c != "geometry"]
         cols.insert(cols.index("watershed_area_km2") + 1, cols.pop(cols.index("watershed_area_50m_km2")))
         g = g[cols + ["geometry"]]
+        g["via_sea"] = g.via_sea.astype(bool) | g.site_code.isin(_tidal(workdir, k))
         proc = json.loads(md["processing"])
         proc.update({"package": f"protected-area-watersheds {__version__}",
                      "refine_1m": {"tile_m": TILE, "margin_m": MARGIN, "band_m": BAND_M,
@@ -176,6 +189,7 @@ def update_refined(workdir: Path, outdir: Path, sites, simplify: float = SIMPLIF
         g = g.set_geometry(gpd.GeoSeries(geoms, crs=g.crs, index=g.index))
         g.loc[at, "watershed_area_km2"] = np.round(shapely.area(g1.geometry.values) / 1e6, 4)
         g.loc[at, "lidar_1m"] = ((g1.refined_windows > 0) & ~g1.seam_fallback).values
+        g["via_sea"] = g.via_sea.astype(bool) | (at & g.site_code.isin(_tidal(workdir, k)))
         _floodplain_md(workdir, md)
         _write_geoparquet(g, path, md)
         rows.append(pd.DataFrame({"layer": k, "site_code": g.site_code[at], "site_name": g.site_name[at],

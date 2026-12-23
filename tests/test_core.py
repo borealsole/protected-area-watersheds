@@ -893,7 +893,9 @@ def test_river_beside_a_flooded_meadow_is_connected():
     rivers = stranded.Rivers(_links([(980, 2000), (980, 1200), (980, 500)]))
     grid = _flat_grid()
     assert floodplain.passing(meadow, slopes, rivers, grid) == [0, 1]
-    assert floodplain.passing(meadow, shapely.box(900, 400, 1500, 2100), rivers, grid) == []
+    assert floodplain.passing(meadow, shapely.box(900, 400, 4000, 2100), rivers, grid) == []
+    # a watershed far smaller than the river's 5 km2 holds the bank, not the river
+    assert floodplain.passing(meadow, shapely.box(900, 400, 1500, 2100), rivers, grid) == [0, 1]
     assert floodplain.passing(meadow, slopes, rivers, _flat_grid(acc=100)) == []  # 0.25 km2
     zone = gpd.GeoSeries([shapely.box(900, 500, 1150, 2000)], crs=27700)
     used, share = floodplain.flooded(meadow, [0, 1], rivers, zone)
@@ -904,6 +906,40 @@ def test_river_beside_a_flooded_meadow_is_connected():
     # the burn leaving a loch passes close to it, but its water has been through the loch
     burn = stranded.Rivers(_links([(1100, 1800), (1100, 1050), (1100, 960), (1300, 940)]))
     assert floodplain.through(meadow, 2, burn, grid) and not floodplain.through(meadow, 1, rivers, grid)
+
+
+def test_tidal_river_brings_the_land_upstream_only():
+    """Beside a tidal reach the trace follows river water down through it: the land above
+    the site counts, that draining to the estuary below does not."""
+    from protected_area_watersheds import floodplain
+
+    n = 60
+    south = np.full(n * n, 2, np.uint8).reshape(n, n)
+    route = south.copy()
+    route[45, :19], route[45, 20:] = 0, 4  # a row far below the site drains across to the river
+    water = np.zeros((n, n), np.uint8)
+    water[20:, 19] = 1  # the river is tidal from y = 2,000 m down
+    grid = dict(_flat_grid(n), d8=south.reshape(-1), route=route.reshape(-1), sea=np.zeros(n * n, np.uint8),
+                water=water.reshape(-1))
+    old = floodplain.MIN_KM2
+    floodplain.MIN_KM2 = 0.01
+    try:
+        total, new, tidal = floodplain.new_land(shapely.LineString([(980, 1200), (980, 1000)]),
+                                                shapely.box(0, 0, 1, 1), grid, {})
+    finally:
+        floodplain.MIN_KM2 = old
+    assert tidal and total == new == 40 * 0.0025
+
+
+def test_stretch_leaves_out_a_larger_rivers_cells():
+    from protected_area_watersheds import floodplain
+
+    grid = _flat_grid(acc=4000)  # 10 km2
+    grid["acc"].reshape(60, 60)[50:, :] = 400_000  # a large river's cells from y = 500 m down
+    link = shapely.LineString([(1010, 2900), (1010, 100)])
+    got = floodplain.stretch(link, link, grid)
+    assert abs(got.bounds[1] - 500) <= 10 and got.bounds[3] == 2900
+    assert floodplain.stretch(shapely.LineString([(1010, 300), (1010, 200)]), link, grid).is_empty
 
 
 def test_side_arm_takes_its_rivers_catchment():
@@ -958,12 +994,13 @@ def test_river_brings_only_land_the_watershed_lacks():
     from protected_area_watersheds import floodplain
 
     n = 60
-    grid = dict(_flat_grid(n), d8=np.full(n * n, 2, np.uint8), water=None)  # everything flows south
+    south = np.full(n * n, 2, np.uint8)  # everything flows south
+    grid = dict(_flat_grid(n), d8=south, route=south, sea=np.zeros(n * n, np.uint8), water=None)
     line = shapely.LineString([(980, 1200), (980, 1000)])
     work = {}
-    total, new = floodplain.new_land(line, shapely.box(0, 0, 1, 1), grid, work)
-    assert total == new == 40 * 0.0025  # one column of cells, from the top down to y = 1,000
-    total, new = floodplain.new_land(line, shapely.box(900, 2000, 1000, 3000), grid, work)
+    total, new, tidal = floodplain.new_land(line, shapely.box(0, 0, 1, 1), grid, work)
+    assert not tidal and total == new == 40 * 0.0025  # one column of cells, from the top down to y = 1,000
+    total, new, _ = floodplain.new_land(line, shapely.box(900, 2000, 1000, 3000), grid, work)
     assert total == 0.1 and abs(new - 0.05) < 1e-9
 
 
