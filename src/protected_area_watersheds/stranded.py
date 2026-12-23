@@ -215,18 +215,22 @@ def _scan_site(n: int) -> list[dict]:
     return rows
 
 
-def scan(workdir: Path, outdir: Path, min_km2: float = MIN_KM2, workers: int = 4) -> gpd.GeoDataFrame:
+def scan(workdir: Path, outdir: Path, min_km2: float = MIN_KM2, workers: int = 4,
+         only=None) -> gpd.GeoDataFrame:
     """The stranded blocks of the assembled layers in ``outdir``, one row per block;
-    ``site`` is the site's index in the refinement (``refine/sites.parquet``)."""
+    ``site`` is the site's index in the refinement (``refine/sites.parquet``).  ``only``
+    looks at just those sites (indices)."""
     workdir, outdir = Path(workdir), Path(outdir)
     sites = gpd.read_parquet(workdir / "refine" / "sites.parquet")
+    index = {k: n for n, k in enumerate(zip(sites.layer, sites.site_code))}
     jobs = []
     for layer in LAYERS:
         g = gpd.read_parquet(outdir / f"{layer}_watersheds.parquet",
                              columns=["site_code", "site_name", "watershed_area_km2", "via_sea", "geometry"])
-        jobs += [(layer, r) for r in g.itertuples(index=False) if shapely.get_num_geometries(r.geometry) > 1]
+        jobs += [(layer, r) for r in g.itertuples(index=False)
+                 if shapely.get_num_geometries(r.geometry) > 1 and (only is None or index[(layer, r.site_code)] in only)]
     jobs.sort(key=lambda j: -shapely.get_num_coordinates(j[1].geometry))
-    _S.update(index={k: n for n, k in enumerate(zip(sites.layer, sites.site_code))}, sites=sites.geometry.values,
+    _S.update(index=index, sites=sites.geometry.values,
               grid=_grid(workdir), rivers=read_rivers(workdir), min_km2=min_km2, jobs=jobs)
     with get_context("fork").Pool(workers) as pool:
         rows = [r for got in pool.imap_unordered(_scan_site, range(len(jobs)), chunksize=1) for r in got]

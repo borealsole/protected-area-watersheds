@@ -2972,7 +2972,7 @@ def main(argv=None) -> None:
     else:
         from .publish import update_refined, write_refined
         if a.sites:
-            sites = gpd.read_parquet(a.workdir / "refine" / "sites.parquet", columns=["layer", "site_code"])
+            sites = pq.read_table(a.workdir / "refine" / "sites.parquet", columns=["layer", "site_code"]).to_pandas()
             at = {f"{k}:{c}": i for i, (k, c) in enumerate(zip(sites.layer, sites.site_code))}
             update_refined(a.workdir, a.outdir, {at[c] for c in a.sites}, workers=a.workers)
         else:

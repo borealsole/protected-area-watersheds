@@ -67,6 +67,35 @@ REFINE_ATTRIBUTIONS = (
 )
 
 
+# Data that decide which rivers flood a floodplain site from beside it (see :mod:`.floodplain`).
+FLOODPLAIN = {
+    "england": ("Flood Map for Planning - Flood Zones, Environment Agency, "
+                "https://environment.data.gov.uk/dataset/04532375-a198-476e-985e-0579a0a11b47 (OGL v3.0); "
+                "Priority Habitats Inventory (England), Natural England, "
+                "https://environment.data.gov.uk/dataset/92b43165-0dd0-4e69-a712-1e49bb5aa0d0 (OGL v3.0)",
+                "Flood Zones © Environment Agency copyright and/or database right. "
+                "Priority Habitats Inventory © Natural England."),
+    "wales": ("Flood Map for Planning Flood Zones - Rivers, and Phase 1 and priority habitat layers, "
+              "Natural Resources Wales, https://datamap.gov.wales/ (OGL v3.0)",
+              "Contains Natural Resources Wales information © Natural Resources Wales and database right."),
+    "scotland": ("River Flooding - Medium Likelihood, Scottish Environment Protection Agency, "
+                 "https://map.sepa.org.uk/ (OGL v3.0); Habitat Map of Scotland, NatureScot (OGL v3.0)",
+                 "River flood map © Scottish Environment Protection Agency. "
+                 "Habitat Map of Scotland © NatureScot."),
+}
+
+
+def _floodplain_md(workdir: Path, md: dict) -> None:
+    """Name the flood and habitat maps in the metadata of layers that used them."""
+    from .regions import region_of
+
+    if (Path(workdir) / "refine" / "floodplain_rivers.parquet").exists():
+        source, credit = FLOODPLAIN[region_of(workdir).key]
+        md["source_floodplain"] = source
+        if credit not in md["attribution"]:
+            md["attribution"] += " " + credit
+
+
 def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                   workers: int = 4) -> dict[str, Path]:
     from .regions import region_of
@@ -111,6 +140,7 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
             "source_culverts": culvert_source,
             "processing": json.dumps(proc),
         })
+        _floodplain_md(workdir, md)
         path = outdir / f"{k}_watersheds.parquet"
         _write_geoparquet(g, path, md)
         path.with_suffix(".gpkg").unlink(missing_ok=True)  # stale 50 m copy; see write_geopackages
@@ -146,6 +176,7 @@ def update_refined(workdir: Path, outdir: Path, sites, simplify: float = SIMPLIF
         g = g.set_geometry(gpd.GeoSeries(geoms, crs=g.crs, index=g.index))
         g.loc[at, "watershed_area_km2"] = np.round(shapely.area(g1.geometry.values) / 1e6, 4)
         g.loc[at, "lidar_1m"] = ((g1.refined_windows > 0) & ~g1.seam_fallback).values
+        _floodplain_md(workdir, md)
         _write_geoparquet(g, path, md)
         rows.append(pd.DataFrame({"layer": k, "site_code": g.site_code[at], "site_name": g.site_name[at],
                                   "before_km2": before[at], "after_km2": g.watershed_area_km2[at],

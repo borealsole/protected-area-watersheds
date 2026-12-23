@@ -903,7 +903,30 @@ def test_river_beside_a_flooded_meadow_is_connected():
     assert floodplain.flooded(meadow, [0, 1], rivers, apart) == ([], 0.0)
     # the burn leaving a loch passes close to it, but its water has been through the loch
     burn = stranded.Rivers(_links([(1100, 1800), (1100, 1050), (1100, 960), (1300, 940)]))
-    assert 2 not in floodplain.passing(meadow, slopes, burn, grid)
+    assert floodplain.through(meadow, 2, burn, grid) and not floodplain.through(meadow, 1, rivers, grid)
+
+
+def test_side_arm_takes_its_rivers_catchment():
+    from protected_area_watersheds import floodplain, stranded
+
+    rivers = stranded.Rivers(_links([(1000, 2900), (1000, 2000), (1000, 100)], [(1000, 2000), (1500, 1500)]))
+    rivers.start[2] = rivers.end[0]  # the arm leaves the river where its first link ends
+    rivers.into = {}
+    for k, b in enumerate(rivers.end):
+        rivers.into.setdefault(b, []).append(k)
+    grid = _flat_grid(acc=4)
+    grid["acc"].reshape(60, 60)[:, 20] = 4000  # the river's column of the flow grid
+    assert floodplain.feeder(1, rivers, grid) == (1, 10.0)
+    assert floodplain.feeder(2, rivers, grid) == (0, 10.0)
+
+
+def test_areas_group_close_parts():
+    from protected_area_watersheds import floodplain
+
+    a, b, c = shapely.box(0, 0, 100, 100), shapely.box(150, 0, 250, 100), shapely.box(900, 0, 1000, 100)
+    crumb = shapely.box(2000, 0, 2010, 10)
+    got = floodplain.areas(shapely.multipolygons([a, b, c, crumb]))
+    assert sorted(round(g.area) for g in got) == [10000, 20000]
 
 
 def test_river_site_is_mostly_channel():
@@ -929,3 +952,24 @@ def test_borrowed_labelling_shares_paths_of_another_site(tmp_path):
     got = R._load_exact(done[((3, 4), 9)])
     assert got["sites"].tolist() == [8, 9] and (got["exit"] == ex).all() and not got["out"].any()
     assert done[((3, 4), 7)].name == "3_4_1_0.npz"
+
+
+def test_river_brings_only_land_the_watershed_lacks():
+    from protected_area_watersheds import floodplain
+
+    n = 60
+    grid = dict(_flat_grid(n), d8=np.full(n * n, 2, np.uint8), water=None)  # everything flows south
+    line = shapely.LineString([(980, 1200), (980, 1000)])
+    work = {}
+    total, new = floodplain.new_land(line, shapely.box(0, 0, 1, 1), grid, work)
+    assert total == new == 40 * 0.0025  # one column of cells, from the top down to y = 1,000
+    total, new = floodplain.new_land(line, shapely.box(900, 2000, 1000, 3000), grid, work)
+    assert total == 0.1 and abs(new - 0.05) < 1e-9
+
+
+def test_large_boxes_are_split_without_gaps():
+    from protected_area_watersheds.floodplain import _split
+
+    assert _split((0, 0, 4000, 5000)) == [(0, 0, 4000, 5000)]
+    got = _split((10, 20, 12010, 5021))
+    assert len(got) == 6 and shapely.union_all(shapely.box(*np.array(got).T)).equals(shapely.box(10, 20, 12010, 5021))
