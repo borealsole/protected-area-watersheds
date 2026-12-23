@@ -875,3 +875,57 @@ def test_stranded_block_kept_when_its_river_runs_inside_the_site():
     # flowing the other way, the river never comes down to the site; a canal never counts
     assert stranded.Rivers(through.assign(flow_direction="in opposite direction")).inside_m(block, site) == 0
     assert stranded.Rivers(_links([(50, 550), (50, -50)], form="canal")).inside_m(block, site) == 0
+
+
+def _flat_grid(n=60, acc=2000):
+    return dict(x0=0, y1=n * 50, nr=n, nc=n, acc=np.full(n * n, acc))
+
+
+def test_river_beside_a_flooded_meadow_is_connected():
+    """A river 20 m outside a meadow floods it if the flood zone joins them; one the
+    watershed holds already, or that has just left the site, is not counted again."""
+    import geopandas as gpd
+
+    from protected_area_watersheds import floodplain, stranded
+
+    meadow = shapely.box(1000, 1000, 1200, 1400)
+    slopes = shapely.box(1000, 1000, 1500, 1400)
+    rivers = stranded.Rivers(_links([(980, 2000), (980, 1200), (980, 500)]))
+    grid = _flat_grid()
+    assert floodplain.passing(meadow, slopes, rivers, grid) == [0, 1]
+    assert floodplain.passing(meadow, shapely.box(900, 400, 1500, 2100), rivers, grid) == []
+    assert floodplain.passing(meadow, slopes, rivers, _flat_grid(acc=100)) == []  # 0.25 km2
+    zone = gpd.GeoSeries([shapely.box(900, 500, 1150, 2000)], crs=27700)
+    used, share = floodplain.flooded(meadow, [0, 1], rivers, zone)
+    assert used == [0, 1] and abs(share - 0.75) < 0.03
+    # a flood zone the river does not reach (surface water, another river) does not count
+    apart = gpd.GeoSeries([shapely.box(1050, 900, 1300, 1500)], crs=27700)
+    assert floodplain.flooded(meadow, [0, 1], rivers, apart) == ([], 0.0)
+    # the burn leaving a loch passes close to it, but its water has been through the loch
+    burn = stranded.Rivers(_links([(1100, 1800), (1100, 1050), (1100, 960), (1300, 940)]))
+    assert 2 not in floodplain.passing(meadow, slopes, burn, grid)
+
+
+def test_river_site_is_mostly_channel():
+    from protected_area_watersheds import floodplain, stranded
+
+    rivers = stranded.Rivers(_links([(0, 0), (0, 2000)]))
+    assert floodplain.river_site(shapely.box(-15, 0, 15, 2000), rivers)
+    assert not floodplain.river_site(shapely.box(-300, 0, 300, 2000), rivers)
+
+
+def test_borrowed_labelling_shares_paths_of_another_site(tmp_path):
+    from protected_area_watersheds import refine as R
+
+    (tmp_path / "exact").mkdir()
+    ex = np.arange(16, dtype=np.int64).reshape(4, 4)
+    np.savez(tmp_path / "exact" / "3_4_1_0.npz", sites=np.array([7]), out=np.ones((4, 4), np.uint64), exit=ex)
+    ends = ex.copy()
+    ends[0, 0] = -1  # a path that ends inside takes its own site's 50 m answer: not shared
+    np.savez(tmp_path / "exact" / "5_4_1_0.npz", sites=np.array([7]), out=np.ones((4, 4), np.uint64), exit=ends)
+    left = R._borrow(tmp_path, 2, {(3, 4): {9, 8}, (5, 4): {9}, (6, 4): {9}}, workers=1)
+    assert left == {(5, 4): {9}, (6, 4): {9}}
+    done = R._exact_done(tmp_path)
+    got = R._load_exact(done[((3, 4), 9)])
+    assert got["sites"].tolist() == [8, 9] and (got["exit"] == ex).all() and not got["out"].any()
+    assert done[((3, 4), 7)].name == "3_4_1_0.npz"

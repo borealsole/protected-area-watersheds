@@ -1,0 +1,366 @@
+"""Rivers beside a floodplain or wetland site that flood it.
+
+At 1 m a river counts as entering a site only if its mapped channel runs inside the polygon
+(method, step 9).  That is right for a wood on the bank or a cliff above the river, but a
+floodplain meadow, marsh or reedbed beside a river is flooded by it.  This module finds those
+sites and writes the stretches of river that flood each one to
+``refine/floodplain_rivers.parquet``; :func:`refine.plan_floodplain` then adds the rivers'
+catchments, seeding the site's watershed from those stretches as well as from the site.
+
+A river beside a site (within :data:`RIVER_M`, not inside it) is connected to it if
+
+* the site's watershed does not hold it yet, its catchment is at least :data:`MIN_KM2`, and
+  it has not just run through the site (as the burn leaving a loch has);
+* at least :data:`FLOOD_SHARE` of the site lies in the 1 in 100 year flood zone (1 in 200 in
+  Scotland), in a part of the zone that touches the river within :data:`LOCAL_M`;
+* the site is floodplain or wetland habitat: at least :data:`WET_SHARE` of it is mapped as
+  such, or, if at least :data:`WOOD_FLOOD_SHARE` of it floods, as wet habitat or woodland; and
+* it is not a river itself (:func:`river_site`), nor one of :data:`LEAVE`.
+
+Sites that rivers reach through tidal water (``via_sea``) keep the freshwater-route rule.
+
+Flood zones: Environment Agency *Flood Map for Planning - Flood Zones* (zone 3), Natural
+Resources Wales *Flood Zones - Rivers and Seas* (zone 3) and SEPA *River Flooding - Medium
+Likelihood*.  They ignore flood defences and pumps.  Habitats: Natural England *Priority
+Habitats Inventory*, NRW's priority habitat layers and NatureScot *Habitat Map of Scotland*.
+
+    python -m protected_area_watersheds.floodplain --workdir W --outdir OUT --table sites.csv
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor
+from multiprocessing import get_context
+from pathlib import Path
+
+import geopandas as gpd
+import numpy as np
+import pandas as pd
+import requests
+import shapely
+
+from .stranded import Rivers, _grid, read_rivers
+
+log = logging.getLogger(__name__)
+
+LAYERS = ("spa", "sac", "ramsar", "sssi")
+RIVER_M = 100.0  # m: how close a river beside a site must pass
+LOCAL_M = 3000.0  # m: flood zone further than this from the passing stretch is not counted
+MIN_KM2 = 1.0  # km2: smaller catchments are left to the 1 m terrain
+FLOOD_SHARE = 0.5  # share of the site that the river must flood
+WET_SHARE = 0.25  # share of the site that must be floodplain or wetland habitat
+WOOD_FLOOD_SHARE = 0.75  # above this share flooded, woodland counts as wet woodland
+UP_LINKS = 5  # river links followed upstream to see whether a river has left the site
+THROUGH_SHARE = 0.5  # share of the river's flow that must not have come through the site
+CHANNEL_M, CHANNEL_SHARE = 30.0, 0.5  # a site mostly this close to its own river is a river
+STEP_M = 10.0  # m: spacing of the points that test where a river runs
+JOIN_M = 3.0  # m: gaps bridged in the flood zone (tile lines, narrow banks)
+
+# Sites that pass the tests but are designated for something a river does not feed.
+LEAVE = {
+    ("sssi", "1006181"): "bat roost",  # Iford Manor
+    ("sssi", "1001404"): "bat roost",  # Old Ironstone Works, Mells
+    ("sssi", "1647"): "loch that drains into the river",  # Woodhall Loch
+}
+# Sites whose wetland (gravel pits, lakes) the habitat inventories do not map.
+WETLAND: dict = {}
+
+# What counts as floodplain or wetland habitat, and as woodland, in each country's inventory:
+# words in the main habitat (England), Phase 1 codes (Wales), EUNIS codes (Scotland).
+HABITATS = {
+    "england": (("grazing marsh", "lowland meadow", "fen", "reedbed", "purple moor", "hay meadow", "raised bog",
+                 "saltmarsh"), ("woodland",)),
+    "wales": (("B.2.1", "B.5", "D.5", "E.1.6.2", "E.1.7", "E.2", "E.3", "F.", "G.1", "H.2"), ("A.1", "A.2")),
+    "scotland": (("A2.5", "C1", "C3", "D", "E2.1", "E3", "F9", "G1.1", "G1.2", "G1.4", "G1.51"), ("G1", "F3")),
+}
+PHI = ("https://environment.data.gov.uk/spatialdata/priority-habitat-inventory-england/wfs",
+       "dataset-92b43165-0dd0-4e69-a712-1e49bb5aa0d0:Priority_Habitat_Inventory_England")
+NRW_PHASE1 = ("https://datamap.gov.wales/geoserver/ows", "geonode:nrw_phase1_habitat")
+NRW_MARSH = ("https://datamap.gov.wales/geoserver/ows",
+             "geonode:nrw_prty_hab_coast_grzng_marsh_and_floodpln_grsslnd")
+HABMOS = ("https://services1.arcgis.com/LM9GyVFsughzHdbO/arcgis/rest/services/Habitat_Map_of_Scotland"
+          "/FeatureServer/0/query")
+
+EA_ZONES = ("https://environment.data.gov.uk/spatialdata/flood-map-for-planning-flood-zones/wfs",
+            "dataset-04532375-a198-476e-985e-0579a0a11b47:Flood_Zones_2_3_Rivers_and_Sea")
+NRW_ZONES = ("https://datamap.gov.wales/geoserver/ows", "inspire-nrw:NRW_FLOODZONE_RIVERS_SEAS_MERGED")
+SEPA_ZONES = ("https://map.sepa.org.uk/server/rest/services/Open/River_Flooding_Medium_Likelihood"
+              "/FeatureServer/1/query")
+
+
+def _get(session, source, box, page: int = 1000) -> gpd.GeoDataFrame:
+    """Features of ``source`` (a WFS ``(url, type)`` or an ArcGIS query URL) that touch
+    ``box`` (whole metres), clipped to it."""
+    out, start = [], 0
+    while True:
+        if isinstance(source, str):
+            url, par = source, dict(
+                where="1=1", geometry=",".join(map(str, box)), geometryType="esriGeometryEnvelope", inSR=27700,
+                outSR=27700, spatialRel="esriSpatialRelIntersects", outFields="*", f="geojson",
+                resultOffset=start, resultRecordCount=page)
+        else:
+            url, par = source[0], dict(
+                service="WFS", version="2.0.0", request="GetFeature", typeNames=source[1], srsName="EPSG:27700",
+                outputFormat="application/json", bbox=",".join(map(str, box)) + ",EPSG:27700",
+                count=page, startIndex=start)
+        for k in range(5):
+            try:
+                r = session.get(url, params=par, timeout=90)
+                r.raise_for_status()
+                got = r.json()["features"]
+                break
+            except (requests.RequestException, ValueError, KeyError):
+                if k == 4:
+                    raise
+                time.sleep(4 * 2 ** k)
+        if got:
+            out.append(gpd.GeoDataFrame.from_features(got, crs=27700))
+        if len(got) < page:
+            break
+        start += page
+    if not out:
+        return gpd.GeoDataFrame({"geometry": []}, geometry="geometry", crs=27700)
+    d = pd.concat(out, ignore_index=True)
+    d = d.set_geometry(gpd.GeoSeries(shapely.clip_by_rect(shapely.make_valid(d.geometry.values), *box), crs=27700))
+    return d[~d.geometry.is_empty].reset_index(drop=True)
+
+
+def _zones(session, region: str, box) -> gpd.GeoDataFrame:
+    d = _get(session, {"england": EA_ZONES, "wales": NRW_ZONES, "scotland": SEPA_ZONES}[region], box)
+    zone = d["flood_zone"] if "flood_zone" in d else d["risk"] if "risk" in d else pd.Series("3", index=d.index)
+    return d.loc[zone.astype(str).str.contains("3"), ["geometry"]].reset_index(drop=True)
+
+
+def _habitats(session, region: str, box) -> gpd.GeoDataFrame:
+    """Habitat polygons as ``wet`` or ``wood``, with the share of the polygon they cover."""
+    if region == "wales":
+        d, marsh = _get(session, NRW_PHASE1, box), _get(session, NRW_MARSH, box)
+        kind = d["phase1_code"] if "phase1_code" in d else pd.Series("", index=d.index)
+        extra = marsh[["geometry"]].assign(wet=True, wood=False, share=1.0)
+    elif region == "scotland":
+        d, extra = _get(session, HABMOS, box), None
+        kind = d["HABITAT_CODE"] if "HABITAT_CODE" in d else pd.Series("", index=d.index)
+    else:
+        d, extra = _get(session, PHI, box), None
+        kind = d["mainhabs"].str.lower() if "mainhabs" in d else pd.Series("", index=d.index)
+    kind = kind.fillna("").astype(str)
+    wet, wood = HABITATS[region]
+    hit = (lambda words: kind.map(lambda v: any(w in v for w in words))) if region == "england" else (
+        lambda codes: kind.map(lambda v: v.startswith(codes)))
+    share = pd.to_numeric(d["HAB_PROP"], errors="coerce").fillna(1.0) if "HAB_PROP" in d else 1.0
+    out = d[["geometry"]].assign(wet=hit(wet).astype(bool), wood=hit(wood).astype(bool), share=share)
+    if extra is not None:
+        out = pd.concat([out, extra], ignore_index=True)
+    return gpd.GeoDataFrame(out[out.wet | out.wood], geometry="geometry", crs=27700).reset_index(drop=True)
+
+
+def _around(what, region: str, sites: np.ndarray, margin: float, cache: Path) -> gpd.GeoDataFrame:
+    """``what(session, region, box)`` around each part of ``sites``; each box is cached, so a
+    run cut short resumes."""
+    cache.mkdir(parents=True, exist_ok=True)
+    m = margin
+    boxes = shapely.box(*(shapely.bounds(shapely.get_parts(sites)) + [-m, -m, m, m]).T)
+    boxes = [tuple(int(round(v)) for v in b) for b in shapely.bounds(shapely.get_parts(shapely.union_all(boxes)))]
+    session = requests.Session()
+
+    def one(b):
+        f = cache / ("_".join(map(str, b)) + ".parquet")
+        if not f.exists():
+            what(session, region, b).to_parquet(f.with_suffix(".part"))
+            os.replace(f.with_suffix(".part"), f)
+            time.sleep(0.2)
+        return gpd.read_parquet(f)
+
+    with ThreadPoolExecutor(2) as ex:
+        got = list(ex.map(one, boxes))
+    log.info("%s: %d boxes, %d features", cache.name, len(boxes), sum(map(len, got)))
+    d = pd.concat(got, ignore_index=True)
+    return gpd.GeoDataFrame(d, geometry="geometry", crs=27700)
+
+
+def _flow(line, grid: dict) -> float:
+    """Median 50 m catchment (km2) along a river link."""
+    n = max(int(line.length // 25), 1)
+    xy = shapely.get_coordinates(shapely.line_interpolate_point(line, (np.arange(n) + 0.5) / n, normalized=True))
+    c = ((xy[:, 0] - grid["x0"]) // 50).astype(np.int64)
+    r = ((grid["y1"] - xy[:, 1]) // 50).astype(np.int64)
+    ok = (r >= 0) & (r < grid["nr"]) & (c >= 0) & (c < grid["nc"])
+    return float(np.median(grid["acc"][r[ok] * grid["nc"] + c[ok]])) * 0.0025 if ok.any() else 0.0
+
+
+def _points(lines) -> tuple[np.ndarray, np.ndarray]:
+    """Points every :data:`STEP_M` along ``lines``, and the line each belongs to."""
+    n = np.maximum((shapely.length(lines) // STEP_M).astype(int), 1)
+    at = np.concatenate([(np.arange(k) + 0.5) / k for k in n]) if len(n) else np.zeros(0)
+    which = np.repeat(np.arange(len(lines)), n)
+    return shapely.line_interpolate_point(np.asarray(lines)[which], at, normalized=True), which
+
+
+def passing(site, watershed, rivers: Rivers, grid: dict) -> list[int]:
+    """The links beside ``site`` that its ``watershed`` does not hold and that have not just
+    run through the site."""
+    shapely.prepare(site)
+    k = rivers.tree.query(site, predicate="dwithin", distance=RIVER_M)
+    k = k[~rivers.canal[k]]
+    if not len(k):
+        return []
+    pts, which = _points(rivers.geom[k])
+    inside = np.bincount(which[shapely.contains(site, pts)], minlength=len(k)) > 0
+    near = ~inside[which] & shapely.dwithin(pts, site, RIVER_M)
+    if not near.any():
+        return []
+    shapely.prepare(watershed)
+    held = np.bincount(which[near][shapely.contains(watershed, pts[near])], minlength=len(k))
+    beside = np.bincount(which[near], minlength=len(k))
+    out = []
+    for j in map(int, k[(beside > 0) & (held < 0.5 * beside)]):
+        flow = _flow(rivers.geom[j], grid)
+        if flow < MIN_KM2:
+            continue
+        up = rivers.upstream(j, UP_LINKS)
+        up = up[shapely.intersects(site, rivers.geom[up])]
+        if len(up):
+            q, w = _points(rivers.geom[up])
+            up = up[np.unique(w[shapely.contains(site, q)])]
+        if len(up) and max(_flow(rivers.geom[m], grid) for m in up) >= THROUGH_SHARE * flow:
+            continue
+        out.append(j)
+    return sorted(out)
+
+
+def river_site(site, rivers: Rivers) -> bool:
+    """Whether a site is mostly the channel of a river mapped inside it."""
+    k = rivers.tree.query(site, predicate="intersects")
+    k = k[~rivers.canal[k]]
+    if not len(k):
+        return False
+    b = shapely.box(*site.bounds).buffer(CHANNEL_M).bounds
+    reach = shapely.union_all(shapely.buffer(shapely.clip_by_rect(rivers.geom[k], *b), CHANNEL_M, quad_segs=2))
+    return shapely.intersection(site, reach).area >= CHANNEL_SHARE * site.area
+
+
+def flooded(site, links, rivers: Rivers, zones: gpd.GeoSeries) -> tuple[list[int], float]:
+    """Those of ``links`` whose flood zone reaches ``site``, and the share of it they flood."""
+    area, used = 0.0, set()
+    links = np.asarray(links, int)
+    for p in shapely.get_parts(site):
+        near = links[shapely.dwithin(rivers.geom[links], p, RIVER_M)]
+        if not len(near):
+            continue
+        m = RIVER_M + 40
+        b = np.array(p.bounds) + [-m, -m, m, m]
+        z = shapely.clip_by_rect(zones.values[zones.sindex.query(shapely.box(*b))], *b)
+        z = z[~shapely.is_empty(z)]
+        if not len(z):
+            continue
+        comps = shapely.get_parts(shapely.union_all(shapely.buffer(shapely.make_valid(z), JOIN_M, quad_segs=2)))
+        comps = comps[shapely.intersects(comps, p)]
+        wet = []
+        for k in near:
+            hit = comps[shapely.intersects(comps, rivers.geom[k])]
+            if len(hit):
+                used.add(int(k))
+                reach = shapely.buffer(shapely.clip_by_rect(rivers.geom[k], *b), LOCAL_M, quad_segs=4)
+                wet.append(shapely.intersection(shapely.union_all(hit), reach))
+        if wet:
+            area += shapely.intersection(shapely.union_all(wet), p).area
+    return sorted(used), area / site.area
+
+
+def _cover(d: gpd.GeoDataFrame, site) -> float:
+    """Share of ``site`` under the polygons ``d`` (mosaic polygons count by their share)."""
+    k = d.sindex.query(site, predicate="intersects")
+    if not len(k):
+        return 0.0
+    d = d.iloc[k]
+    whole = d[d.share >= 0.999].geometry.values
+    whole = shapely.union_all(shapely.make_valid(whole)) if len(whole) else shapely.Polygon()
+    mixed = d[d.share < 0.999]
+    a = shapely.intersection(whole, site).area + (
+        shapely.area(shapely.intersection(shapely.make_valid(mixed.geometry.values), site)) * mixed.share.values).sum()
+    return min(float(a / site.area), 1.0)
+
+
+_F: dict = {}
+
+
+def _passing_site(i: int):
+    return i, passing(_F["sites"][i], _F["sheds"][i], _F["rivers"], _F["grid"])
+
+
+def _flooded_site(i: int):
+    return i, flooded(_F["sites"][i], _F["links"][i], _F["rivers"], _F["zones"]), river_site(_F["sites"][i], _F["rivers"])
+
+
+def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
+    """Write ``refine/floodplain_rivers.parquet`` (site index, river stretch) and return a
+    table of every site that a river beside it floods, with the decision."""
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    rj = workdir / "region.json"
+    region = json.loads(rj.read_text()).get("key", "england") if rj.exists() else "england"
+    sites = gpd.read_parquet(rdir / "sites.parquet")
+    pub = pd.concat([gpd.read_parquet(outdir / f"{k}_watersheds.parquet",
+                                      columns=["site_code", "watershed_area_km2", "via_sea", "geometry"]).assign(layer=k)
+                     for k in LAYERS]).set_index(["layer", "site_code"]).loc[list(zip(sites.layer, sites.site_code))]
+    geoms = sites.geometry.values
+    _F.update(sites=geoms, sheds=pub.geometry.values, rivers=read_rivers(workdir), grid=_grid(workdir))
+    todo = np.flatnonzero(~pub.via_sea.fillna(False).values.astype(bool))
+    with get_context("fork").Pool(workers) as pool:
+        links = {i: k for i, k in pool.imap_unordered(_passing_site, todo, chunksize=2) if k}
+    log.info("%d sites have a river beside them that their watershed does not hold", len(links))
+    cand = sorted(links)
+    _F.update(links=links, zones=_around(_zones, region, geoms[cand], RIVER_M + 50, workdir / "floodzones").geometry)
+    _F["zones"].sindex
+    with get_context("fork").Pool(workers) as pool:
+        got = {i: (k, share, riv) for i, (k, share), riv in pool.imap_unordered(_flooded_site, cand, chunksize=4)}
+    wet = [i for i in cand if got[i][1] >= FLOOD_SHARE and not got[i][2]]
+    log.info("%d of them flood by at least %.0f %%", len(wet), 100 * FLOOD_SHARE)
+    hab = _around(_habitats, region, geoms[wet], 0, workdir / "habitats")
+    marsh, wood = hab[hab.wet], hab[hab.wood]
+    rows, out = [], []
+    grid, rivers = _F["grid"], _F["rivers"]
+    for i in cand:
+        used, share, riv = got[i]
+        if share < FLOOD_SHARE:
+            continue
+        key = (sites.layer[i], sites.site_code[i])
+        a, b = (0.0, 0.0) if riv else (_cover(marsh, geoms[i]), _cover(wood, geoms[i]))
+        habitat = a >= WET_SHARE or key in WETLAND or (share >= WOOD_FLOOD_SHARE and a + b >= WET_SHARE)
+        why = LEAVE.get(key, "") or ("river site" if riv else "" if habitat else "not wetland habitat")
+        rows.append(dict(site=i, layer=key[0], site_code=key[1], site_name=sites.site_name[i],
+                         watershed_km2=pub.watershed_area_km2.iloc[i], river_km2=max(_flow(rivers.geom[k], grid) for k in used),
+                         flooded=share, wet_habitat=a, woodland=b, connect=not why, reason=why,
+                         rivers=", ".join(sorted({rivers.name[k] for k in used if rivers.name[k]}))))
+        if not why:
+            reach = shapely.buffer(geoms[i], RIVER_M)
+            out += [dict(site=i, geometry=g) for g in shapely.intersection(rivers.geom[used], reach) if not g.is_empty]
+    _F.clear()
+    t = gpd.GeoDataFrame(out, columns=["site", "geometry"], geometry="geometry", crs=27700)
+    t.to_parquet(rdir / "floodplain_rivers.part")
+    os.replace(rdir / "floodplain_rivers.part", rdir / "floodplain_rivers.parquet")
+    log.info("%d floodplain or wetland sites are flooded by a river beside them", t.site.nunique())
+    return pd.DataFrame(rows)
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.floodplain",
+                                 description="Find the rivers beside floodplain sites that flood them.")
+    ap.add_argument("--workdir", type=Path, default=Path("work"))
+    ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="the assembled layers")
+    ap.add_argument("--table", type=Path, help="write the table of candidates to this CSV")
+    a = ap.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    t = find(a.workdir, a.outdir)
+    if a.table:
+        t.to_csv(a.table, index=False)
+    print(t.sort_values("flooded", ascending=False).round(2).to_string(index=False))
+
+
+if __name__ == "__main__":
+    main()

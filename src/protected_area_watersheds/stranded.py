@@ -25,6 +25,7 @@ import argparse
 import json
 import logging
 import os
+from multiprocessing import get_context
 from pathlib import Path
 
 import geopandas as gpd
@@ -48,12 +49,29 @@ GAP_CELLS = 3  # 50 m cells: how far the 50 m and 1 m paths may differ
 MIN_KM2 = 0.1
 
 
-def blocks(geom) -> np.ndarray:
+def blocks(geom, site=None) -> np.ndarray:
     """The separate blocks of a watershed, joined across gaps of up to ``2 * JOIN_M`` and
-    grown by ``JOIN_M``; slivers under 2,500 m2 are left out."""
+    grown by ``JOIN_M``; slivers under 2,500 m2 are left out.  With ``site``, blocks within
+    ``SITE_M`` of it are left out too, before the costly growing."""
     parts = shapely.get_parts(geom)
-    big = parts[shapely.area(parts) > 2500]
-    return shapely.get_parts(shapely.union_all(shapely.buffer(big, JOIN_M, quad_segs=2)))
+    parts = parts[shapely.area(parts) > 2500]
+    if len(parts) == 0:
+        return parts
+    a, b = shapely.STRtree(parts).query(parts, predicate="dwithin", distance=2 * JOIN_M)
+    group = np.arange(len(parts))
+    while True:  # each part takes the lowest number among its neighbours until none changes
+        low = group.copy()
+        np.minimum.at(low, a, group[b])
+        low = low[low]
+        if (low == group).all():
+            break
+        group = low
+    if site is not None:
+        near = np.zeros(len(parts), bool)
+        near[group[shapely.dwithin(parts, site, SITE_M - JOIN_M)]] = True
+        parts, group = parts[~near[group]], group[~near[group]]
+    out = [shapely.union_all(shapely.buffer(parts[group == k], JOIN_M, quad_segs=2)) for k in np.unique(group)]
+    return shapely.get_parts(np.array(out, dtype=object)) if out else parts
 
 
 def follow_outlet(block, geom, site, grid) -> tuple[int, str]:
@@ -93,30 +111,64 @@ def follow_outlet(block, geom, site, grid) -> tuple[int, str]:
 
 
 class Rivers:
-    """OS Open Rivers links (canals left out), followed downstream."""
+    """OS Open Rivers links, followed downstream or upstream.  Canal links carry the network
+    on, as some rivers share their channel with a canal (the Kennet), but a canal itself
+    never counts as a river: not as the start of a trace, nor inside or beside a site."""
 
     def __init__(self, links: gpd.GeoDataFrame):
-        links = links[links.form != "canal"]
         rev = (links.flow_direction == "in opposite direction").values
         self.start = np.where(rev, links.end_node, links.start_node)
         self.end = np.where(rev, links.start_node, links.end_node)
+        self.canal = (links.form == "canal").values
+        self.name = (links.watercourse_name.fillna("").values if "watercourse_name" in links
+                     else np.full(len(links), ""))
         self.geom = shapely.force_2d(links.geometry.values)
         self.tree = shapely.STRtree(self.geom)
         self.next: dict = {}
-        for k, n in enumerate(self.start):
-            self.next.setdefault(n, []).append(k)
+        self.into: dict = {}
+        for k, (a, b) in enumerate(zip(self.start, self.end)):
+            self.next.setdefault(a, []).append(k)
+            self.into.setdefault(b, []).append(k)
 
-    def inside_m(self, block, site) -> float:
-        """Length of river inside the site that lies downstream of the block."""
-        todo = [int(k) for k in self.tree.query(block, predicate="intersects")]
+    def downstream(self, block) -> set[int]:
+        """Links crossing ``block`` and every link downstream of them."""
+        todo = [int(k) for k in self.tree.query(block, predicate="intersects") if not self.canal[k]]
         seen = set(todo)
         while todo:
             for n in self.next.get(self.end[todo.pop()], ()):
                 if n not in seen:
                     seen.add(n)
                     todo.append(n)
-        return float(sum(shapely.intersection(self.geom[k], site).length
-                         for k in seen if site.intersects(self.geom[k])))
+        return seen
+
+    def upstream(self, k: int, n: int) -> np.ndarray:
+        """Link ``k`` and those up to ``n`` links upstream of it."""
+        depth, todo = {k: 0}, [k]
+        while todo:
+            m = todo.pop(0)
+            if depth[m] < n:
+                for j in self.into.get(self.start[m], ()):
+                    if j not in depth:
+                        depth[j] = depth[m] + 1
+                        todo.append(j)
+        return np.array(sorted(depth))
+
+    def beside(self, site, reach: float) -> np.ndarray:
+        """Links within ``reach`` metres of ``site`` that do not run inside it."""
+        k = self.tree.query(site, predicate="dwithin", distance=reach)
+        k = k[~self.canal[k]]
+        return k[shapely.length(shapely.intersection(self.geom[k], site)) < 1] if len(k) else k
+
+    def inside_m(self, block, site) -> float:
+        """Length of river inside the site that lies downstream of the block."""
+        return float(sum(shapely.intersection(self.geom[k], site).length for k in self.downstream(block)
+                         if not self.canal[k] and site.intersects(self.geom[k])))
+
+
+def read_rivers(workdir: Path) -> Rivers:
+    return Rivers(gpd.read_file(
+        next(Path(workdir).glob("raw/**/oprvrs_gb.gpkg")), layer="watercourse_link",
+        columns=["form", "flow_direction", "start_node", "end_node", "watercourse_name"]))
 
 
 def _grid(workdir: Path) -> dict:
@@ -136,43 +188,53 @@ def _grid(workdir: Path) -> dict:
                 water=load(water) if water else None)
 
 
-def scan(workdir: Path, outdir: Path, min_km2: float = MIN_KM2) -> gpd.GeoDataFrame:
+_S: dict = {}
+
+
+def _scan_site(n: int) -> list[dict]:
+    layer, r = _S["jobs"][n]
+    i = _S["index"][(layer, r.site_code)]
+    site = _S["sites"][i]
+    shapely.prepare(site)
+    shapely.prepare(r.geometry)
+    rows = []
+    for b in blocks(r.geometry, site):
+        if b.area < _S["min_km2"] * 1e6 or shapely.dwithin(b, site, SITE_M):
+            continue
+        gap, meets = follow_outlet(b, r.geometry, site, _S["grid"])
+        if gap <= GAP_CELLS or (meets == "tidal" and r.via_sea):
+            continue
+        inside = _S["rivers"].inside_m(b, site)
+        if inside > 0:
+            log.info("%s: a %.2f km2 block is cut off, but its river runs %.0f m inside the site; kept",
+                     r.site_name, b.area / 1e6, inside)
+            continue
+        rows.append(dict(layer=layer, site_code=r.site_code, site_name=r.site_name, site=i,
+                         watershed_area_km2=r.watershed_area_km2, block_km2=b.area / 1e6,
+                         gap_cells=gap, meets=meets, geometry=b))
+    return rows
+
+
+def scan(workdir: Path, outdir: Path, min_km2: float = MIN_KM2, workers: int = 4) -> gpd.GeoDataFrame:
     """The stranded blocks of the assembled layers in ``outdir``, one row per block;
     ``site`` is the site's index in the refinement (``refine/sites.parquet``)."""
     workdir, outdir = Path(workdir), Path(outdir)
-    grid = _grid(workdir)
     sites = gpd.read_parquet(workdir / "refine" / "sites.parquet")
-    index = {k: n for n, k in enumerate(zip(sites.layer, sites.site_code))}
-    links = gpd.read_file(next(workdir.glob("raw/**/oprvrs_gb.gpkg")), layer="watercourse_link",
-                          columns=["form", "flow_direction", "start_node", "end_node"])
-    rivers = Rivers(links)
-    rows = []
+    jobs = []
     for layer in LAYERS:
-        g = gpd.read_parquet(outdir / f"{layer}_watersheds.parquet")
-        for r in g.itertuples():
-            if shapely.get_num_geometries(r.geometry) == 1:
-                continue
-            i = index[(layer, r.site_code)]
-            site = sites.geometry.values[i]
-            shapely.prepare(site)
-            shapely.prepare(r.geometry)
-            for b in blocks(r.geometry):
-                if b.area < min_km2 * 1e6 or shapely.dwithin(b, site, SITE_M):
-                    continue
-                gap, meets = follow_outlet(b, r.geometry, site, grid)
-                if gap <= GAP_CELLS or (meets == "tidal" and r.via_sea):
-                    continue
-                inside = rivers.inside_m(b, site)
-                if inside > 0:
-                    log.info("%s: a %.2f km2 block is cut off, but its river runs %.0f m inside the site; kept",
-                             r.site_name, b.area / 1e6, inside)
-                    continue
-                rows.append(dict(layer=layer, site_code=r.site_code, site_name=r.site_name, site=i,
-                                 watershed_area_km2=r.watershed_area_km2, block_km2=b.area / 1e6,
-                                 gap_cells=gap, meets=meets, geometry=b))
+        g = gpd.read_parquet(outdir / f"{layer}_watersheds.parquet",
+                             columns=["site_code", "site_name", "watershed_area_km2", "via_sea", "geometry"])
+        jobs += [(layer, r) for r in g.itertuples(index=False) if shapely.get_num_geometries(r.geometry) > 1]
+    jobs.sort(key=lambda j: -shapely.get_num_coordinates(j[1].geometry))
+    _S.update(index={k: n for n, k in enumerate(zip(sites.layer, sites.site_code))}, sites=sites.geometry.values,
+              grid=_grid(workdir), rivers=read_rivers(workdir), min_km2=min_km2, jobs=jobs)
+    with get_context("fork").Pool(workers) as pool:
+        rows = [r for got in pool.imap_unordered(_scan_site, range(len(jobs)), chunksize=1) for r in got]
+    _S.clear()
     cols = ["layer", "site_code", "site_name", "site", "watershed_area_km2", "block_km2", "gap_cells",
             "meets", "geometry"]
     out = gpd.GeoDataFrame(pd.DataFrame(rows, columns=cols), geometry="geometry", crs=27700)
+    out = out.sort_values(["site", "block_km2"], ascending=[True, False]).reset_index(drop=True)
     log.info("%d stranded blocks in %d watersheds", len(out), out.site.nunique())
     return out
 

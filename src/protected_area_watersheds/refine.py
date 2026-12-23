@@ -612,7 +612,17 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
     _W["canal_site"] = _canal_sites(_W["sites"].geometry,
                                     none if cn is None else cn.geometry[cn.waterway == "canal"])
     _W["piped"] = _W["osm"][_W["osm"].length <= PIPED_MAX_M].reset_index(drop=True)
+    _W["flood"] = _floodplain_rivers(rdir)
     _W["rdir"] = rdir
+
+
+def _floodplain_rivers(rdir: Path) -> dict:
+    """``{site: river stretches beside it that flood it}`` (see :mod:`.floodplain`)."""
+    f = Path(rdir) / "floodplain_rivers.parquet"
+    if not f.exists():
+        return {}
+    d = gpd.read_parquet(f)
+    return {int(i): g.geometry.values for i, g in d.groupby("site")}
 
 
 def _canal_sites(sites: gpd.GeoSeries, canals: gpd.GeoSeries) -> np.ndarray:
@@ -780,7 +790,12 @@ def _window_seeds(i: int, bbox, rivers, site50, river50, under) -> np.ndarray:
     canal = _W["canal_site"][i]
     kw = (dict(under=under[0], under_frac=CANAL_FRAC) if canal
           else dict(under=under[1], under_min=PIPED_MIN_M))
-    return _site_seeds(_W["sites"].geometry.values[i], bbox, rivers, site50, river50, **kw)
+    seeds = _site_seeds(_W["sites"].geometry.values[i], bbox, rivers, site50, river50, **kw)
+    beside = _W.get("flood", {}).get(i)
+    if beside is not None:  # the river beside a floodplain site that floods it
+        line = _raster([g for g in shapely.clip_by_rect(beside, *bbox) if not g.is_empty], bbox, all_touched=True)
+        seeds = np.union1d(seeds, np.flatnonzero(line.reshape(-1)))
+    return seeds
 
 
 def _crosses(comp: np.ndarray, outside: np.ndarray) -> bool:
@@ -2068,6 +2083,42 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
     return tag
 
 
+def _load_exact(f: Path) -> dict:
+    """``sites``, ``out`` and ``exit`` of an exact labelling.  One written by
+    :func:`_borrow` holds no arrays but the name of the labelling (of other sites) whose
+    paths it shares: where a path leaves the window does not depend on the site, and the
+    path meets none of these sites on the way."""
+    z = np.load(f)
+    if "ref" not in z:
+        return {k: z[k] for k in ("sites", "out", "exit")}
+    ex = np.load(Path(f).with_name(str(z["ref"])))["exit"]
+    return {"sites": z["sites"], "out": np.zeros(ex.shape, np.uint64), "exit": ex}
+
+
+def _all_leave(f: Path) -> bool:
+    return bool((np.load(f)["exit"] >= 0).all())
+
+
+def _borrow(rdir: Path, tag: int, wanted: dict, workers: int = 4) -> dict:
+    """Give the sites of ``wanted`` (``{window: sites}``) the stored paths of the window's
+    latest labelling, where every path leaves the window (one that ends inside, at a gap or
+    the sea, takes the 50 m answer of its own site).  Returns what could not be borrowed."""
+    latest: dict = {}
+    for f in (rdir / "exact").glob("*_*_*_*.npz"):
+        tx, ty, k, g = map(int, f.stem.split("_"))
+        if (tx, ty) in wanted and (k, -g) > latest.get((tx, ty), ((0, 0), None))[0] and "exit" in np.load(f):
+            latest[(tx, ty)] = ((k, -g), f)
+    keys = sorted(latest)
+    with ProcessPoolExecutor(workers) as ex:
+        ok = {k for k, v in zip(keys, ex.map(_all_leave, [latest[k][1] for k in keys], chunksize=8)) if v}
+    for k in ok:
+        ids = sorted(wanted[k])
+        for g in range(0, len(ids), 64):
+            np.savez(rdir / "exact" / f"{k[0]}_{k[1]}_{tag}_{900 + g // 64}.npz",
+                     sites=np.asarray(ids[g:g + 64]), ref=np.asarray(latest[k][1].name))
+    return {k: v for k, v in wanted.items() if k not in ok}
+
+
 def _exact_done(rdir: Path) -> dict:
     """``{(window, site): npz path}`` of the latest exact labelling of each pair."""
     out: dict = {}
@@ -2173,6 +2224,84 @@ def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
 
 
 
+
+
+BORROW_M = 1000.0  # m: windows this close to a boundary are joined too where paths can be borrowed
+
+
+@_gridded
+def plan_floodplain(workdir: Path, outdir: Path, workers: int = 4) -> int:
+    """Add the catchments of the rivers that flood floodplain sites from beside them
+    (:mod:`.floodplain`) and plan their 1 m boundaries; returns the exact pass's tag.
+
+    Each site's 50 m base gains the 50 m catchment of its stretches of river.  Windows that
+    touch the site or those stretches are labelled anew, with the river as a seed.  The
+    others along the new boundary share the stored paths of other sites' labellings
+    (:func:`_borrow`), and only those that cannot are labelled."""
+    from .hydrology import upstream_cells
+    from .watersheds import cells_to_polygon
+
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    (rdir / "exact").mkdir(exist_ok=True)
+    beside = _floodplain_rivers(rdir)
+    with open(rdir / "windows.pkl", "rb") as f:
+        index = set(pickle.load(f)["index"])
+    p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values.copy()
+    sites = gpd.read_parquet(rdir / "sites.parquet").geometry.values
+    d8 = np.load(next(workdir.glob("d8_*.npy")), mmap_mode="r").reshape(-1)
+    water = _water50(workdir)
+    block = (np.asarray(water).reshape(-1) != 0).astype(np.uint8) if water is not None else np.zeros(d8.size, np.uint8)
+    visited, queue = np.zeros(d8.size, np.uint8), np.zeros(d8.size, np.int32)
+    grid = _grid()
+    for i, lines in beside.items():
+        xy = np.concatenate([shapely.get_coordinates(shapely.segmentize(g, 10.0)) for g in lines])
+        r, c = GRID_TOPC - 1 - (xy[:, 1] // CELL).astype(np.int64), (xy[:, 0] // CELL).astype(np.int64)
+        ok = (r >= 0) & (r < GRID_R) & (c >= 0) & (c < GRID_C)
+        n = upstream_cells(d8, GRID_R, GRID_C, np.unique(r[ok] * GRID_C + c[ok]), visited, queue, block)
+        old = p50[i].area / 1e6
+        if n:
+            p50[i] = shapely.make_valid(shapely.union(p50[i], cells_to_polygon(queue[:n], grid)))
+        log.info("floodplain: site %d %.1f -> %.1f km2", i, old, p50[i].area / 1e6)
+    rb = rdir / "rebase.parquet"
+    old = pq.read_table(rb).to_pydict() if rb.exists() else {"site": [], "wkb": []}
+    base = dict(zip(old["site"], old["wkb"]))
+    base.update({i: shapely.to_wkb(p50[i]) for i in beside})
+    pq.write_table(pa.table({"site": pa.array(list(base), pa.int64()),
+                             "wkb": pa.array(list(base.values()), pa.binary())}), rb.with_suffix(".part"))
+    os.replace(rb.with_suffix(".part"), rb)
+
+    keys = sorted(index)
+    tree = shapely.STRtree(shapely.box(*np.array([(x * TILE, y * TILE, x * TILE + TILE, y * TILE + TILE)
+                                                  for x, y in keys]).T))
+    near = lambda g, d: {keys[k] for k in tree.query(g, predicate="dwithin", distance=d)}  # noqa: E731
+    label: dict = {}
+    share: dict = {}
+    spare: dict = {}
+    for i, lines in beside.items():
+        line = shapely.boundary(p50[i])
+        own = near(sites[i], MARGIN) | near(shapely.union_all(lines), MARGIN)
+        edge = near(line, 0)
+        for k in own:
+            label.setdefault(k, set()).add(i)
+        for k in edge - own:
+            share.setdefault(k, set()).add(i)
+        for k in near(line, BORROW_M) - edge - own:
+            spare.setdefault(k, set()).add(i)
+    for f in (rdir / "pieces").glob("*.parquet"):  # and wherever a site has 1 m pieces already
+        k = tuple(map(int, f.stem.split("_")))
+        for i in set(pq.read_table(f, columns=["site"]).column("site").to_pylist()) & set(beside):
+            if i not in label.get(k, ()):
+                share.setdefault(k, set()).add(i)
+    tag = _exact_tag(rdir)
+    wanted = {k: share.get(k, set()) | spare.get(k, set()) for k in set(share) | set(spare)}
+    left = _borrow(rdir, tag, wanted, workers)
+    for k in left:
+        for i in share.get(k, ()):
+            label.setdefault(k, set()).add(i)
+    log.info("floodplain: %d sites, %d windows share stored paths, %d to label", len(beside),
+             len(wanted) - len(left), len(label))
+    return plan_exact_sites(workdir, outdir, label)
 
 
 @_gridded
@@ -2544,7 +2673,7 @@ _J: dict = {}
 
 
 def _join_group(f: str):
-    z = np.load(f)
+    z = _load_exact(f)
     ids = [int(i) for i in z["sites"]]
     tx, ty = map(int, Path(f).stem.split("_")[:2])
     latest, only = _J["latest"], _J.get("only")
@@ -2594,11 +2723,15 @@ def plan_relabel(workdir: Path, windows, outdir: Path | None = None, band_only: 
         if tag not in plans:
             with open(rdir / "exact" / f"plan{tag}.pkl", "rb") as fh:
                 plans[tag] = pickle.load(fh)["windows"]
-        job = plans[tag][w]
-        j = job["sites"].index(i)
+        job = plans[tag].get(w, {"sites": []})
         e = out.setdefault(w, {"sites": [], "masks": []})
         e["sites"].append(i)
-        e["masks"].append(job["masks"][j])
+        if i in job["sites"]:
+            e["masks"].append(job["masks"][job["sites"].index(i)])
+        else:  # borrowed from another site's labelling (see _borrow)
+            if outdir is None:
+                raise ValueError("relabelling borrowed windows needs outdir")
+            e["masks"].append(_window_mask(w, p50[i], route_grids(Path(workdir))))
     tag = _exact_tag(rdir)
     with open(rdir / "exact" / f"plan{tag}.pkl", "wb") as fh:
         pickle.dump({"tag": tag, "windows": out}, fh)
@@ -2698,7 +2831,7 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
         log.info("join: rewriting %d sites from %d labellings", len(only), len(files))
     rings: dict = {}
     for n, f in enumerate(files, 1):
-        z = np.load(f)
+        z = _load_exact(f)
         tx, ty = map(int, f.stem.split("_")[:2])
         ro, rx = _ring(z["out"]), _ring(z["exit"])
         for b, i in enumerate(int(i) for i in z["sites"]):
@@ -2756,7 +2889,8 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
     ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
-                                        "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-culverts", "exact-run",
+                                        "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-culverts",
+                                        "exact-floodplain", "exact-run",
                                         "exact-join", "start", "start-rebase"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
@@ -2793,6 +2927,8 @@ def main(argv=None) -> None:
         culverts.all_crossing_culverts(a.workdir / "refine", next(a.workdir.glob("raw/**/oprvrs_gb.gpkg")))
         road_density(a.workdir)
         plan_culverts(a.workdir, a.outdir)
+    elif a.command == "exact-floodplain":
+        plan_floodplain(a.workdir, a.outdir)
     elif a.command == "exact-followup":
         plan_followup(a.workdir, a.outdir)
     elif a.command == "start":
