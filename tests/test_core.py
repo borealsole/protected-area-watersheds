@@ -896,6 +896,11 @@ def test_river_beside_a_flooded_meadow_is_connected():
     assert floodplain.passing(meadow, shapely.box(900, 400, 4000, 2100), rivers, grid) == []
     # a watershed far smaller than the river's 5 km2 holds the bank, not the river
     assert floodplain.passing(meadow, shapely.box(900, 400, 1500, 2100), rivers, grid) == [0, 1]
+    # nor does it hold a river that runs inside the site; the reach that enters it counts
+    inner = shapely.box(960, 1000, 1200, 1400)
+    assert floodplain.passing(inner, shapely.box(900, 400, 1500, 2100), rivers, grid) == [0, 1]
+    assert floodplain.passing(inner, shapely.box(900, 400, 4000, 2100), rivers, grid) == []
+    assert not floodplain.through(inner, 0, rivers, grid) and floodplain.through(inner, 1, rivers, grid)
     assert floodplain.passing(meadow, slopes, rivers, _flat_grid(acc=100)) == []  # 0.25 km2
     zone = gpd.GeoSeries([shapely.box(900, 500, 1150, 2000)], crs=27700)
     used, share = floodplain.flooded(meadow, [0, 1], rivers, zone)

@@ -1,4 +1,4 @@
-"""Rivers beside a floodplain or wetland site that flood it.
+"""Rivers beside or inside a floodplain or wetland site that flood it.
 
 At 1 m a river counts as entering a site only if its mapped channel runs inside the polygon
 (method, step 9).  That is right for a wood on the bank or a cliff above the river, but a
@@ -8,12 +8,13 @@ sites and writes the stretches of river that flood each one to
 catchments, seeding the site's watershed from those stretches as well as from the site.
 
 Each separate area of a site (parts under :data:`GAP_M` apart) is tested, as a river inside any
-part of a site counts too.  A river beside an area (within :data:`RIVER_M`, not inside the
-site) is connected to it if
+part of a site counts too.  A river within :data:`RIVER_M` of an area, or inside it, is
+connected to it if
 
-* the site's watershed does not hold it, its catchment is at least :data:`MIN_KM2`, and it has
-  not just run through the area (as the burn leaving a loch has).  A side arm has the
-  catchment of the river that feeds it (:func:`feeder`);
+* the site's watershed does not hold it (it leaves out most of the banks at the site, or is
+  under half the size of the river's catchment), the catchment is at least :data:`MIN_KM2`,
+  and the river has not just run through the area (as the burn leaving a loch has).  A side
+  arm has the catchment of the river that feeds it (:func:`feeder`);
 * at least :data:`NEW_SHARE` of its catchment, and :data:`MIN_KM2`, is land the watershed does
   not hold (a block cut off from the site, see :mod:`.stranded`, does not count as held);
 * at least :data:`FLOOD_SHARE` of the area lies in the 1 in 100 year flood zone (1 in 200 in
@@ -89,6 +90,7 @@ LEAVE = {
     ("sssi", "1533"): "dry woodland on the bank",  # Thistle Brig
     ("sssi", "1002099"): "rock exposure",  # Temeside
     ("sssi", "1002881"): "geological site",  # Adventurers' Land
+    ("sssi", "1002935"): "the 50 m grid sends the Welland down its drains",  # Baston and Thurlby Fens
 }
 # Wetlands that the habitat inventories map only in part.
 WETLAND = {
@@ -288,9 +290,9 @@ def feeder(k: int, rivers: Rivers, grid: dict) -> tuple[int, float]:
 
 
 def passing(site, watershed, rivers: Rivers, grid: dict) -> list[int]:
-    """The links beside ``site`` that its ``watershed`` does not hold: it covers under half of
-    the points beside the site, or is itself under half the size of the link's catchment (then
-    it holds the banks beside the site, not the river)."""
+    """The links beside or inside ``site`` that its ``watershed`` does not hold: it covers under
+    half of the points beside the site, or is itself under half the size of the link's
+    catchment (then it holds the banks at the site, not the river)."""
     shapely.prepare(site)
     k = rivers.tree.query(site, predicate="dwithin", distance=RIVER_M)
     k = k[~rivers.canal[k]]
@@ -298,14 +300,14 @@ def passing(site, watershed, rivers: Rivers, grid: dict) -> list[int]:
         return []
     pts, which = _points(rivers.geom[k])
     inside = np.bincount(which[shapely.contains(site, pts)], minlength=len(k)) > 0
-    near = ~inside[which] & shapely.dwithin(site, pts, RIVER_M)
+    near = shapely.dwithin(site, pts, RIVER_M)
     if not near.any():
         return []
     shapely.prepare(watershed)
     held = np.bincount(which[near][shapely.contains(watershed, pts[near])], minlength=len(k))
     beside = np.bincount(which[near], minlength=len(k))
     out = []
-    for j, h, n in zip(map(int, k), held, beside):
+    for j, h, n in zip(map(int, k), np.where(inside, beside, held), beside):
         km2 = feeder(j, rivers, grid)[1] if n else 0.0
         if km2 >= MIN_KM2 and (h < 0.5 * n or watershed.area / 1e6 < 0.5 * km2):
             out.append(j)
@@ -313,9 +315,10 @@ def passing(site, watershed, rivers: Rivers, grid: dict) -> list[int]:
 
 
 def through(area, k: int, rivers: Rivers, grid: dict) -> bool:
-    """Whether most of the water of link ``k`` has just run through ``area``."""
+    """Whether most of the water of link ``k`` has just run through ``area`` in the links
+    upstream of it."""
     up = rivers.upstream(k, UP_LINKS)
-    up = up[shapely.intersects(area, rivers.geom[up])]
+    up = up[(up != k) & shapely.intersects(area, rivers.geom[up])]
     if not len(up):
         return False
     q, w = _points(rivers.geom[up])
