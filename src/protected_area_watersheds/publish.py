@@ -74,12 +74,16 @@ FLOODPLAIN = {
                 "Priority Habitats Inventory (England), Natural England, "
                 "https://environment.data.gov.uk/dataset/92b43165-0dd0-4e69-a712-1e49bb5aa0d0 (OGL v3.0)",
                 "Flood Zones © Environment Agency copyright and/or database right. "
-                "Priority Habitats Inventory © Natural England."),
-    "wales": ("Flood Map for Planning Flood Zones - Rivers, and Phase 1 and priority habitat layers, "
-              "Natural Resources Wales, https://datamap.gov.wales/ (OGL v3.0)",
+                "Priority Habitats Inventory © Natural England copyright. Contains Ordnance Survey data "
+                "© Crown copyright and database right 2026."),
+    # the habitat maps of Wales and Scotland state no licence; they only help choose sites
+    "wales": ("Flood Map for Planning Flood Zones - Rivers, Natural Resources Wales, "
+              "https://datamap.gov.wales/ (OGL v3.0); Phase 1 and priority habitat layers, "
+              "Natural Resources Wales, https://datamap.gov.wales/ (used to select sites only)",
               "Contains Natural Resources Wales information © Natural Resources Wales and database right."),
     "scotland": ("River Flooding - Medium Likelihood, Scottish Environment Protection Agency, "
-                 "https://map.sepa.org.uk/ (OGL v3.0); Habitat Map of Scotland, NatureScot (OGL v3.0)",
+                 "https://map.sepa.org.uk/ (OGL v3.0); Habitat Map of Scotland, NatureScot (used to select "
+                 "sites only)",
                  "River flood map © Scottish Environment Protection Agency. "
                  "Habitat Map of Scotland © NatureScot."),
 }
