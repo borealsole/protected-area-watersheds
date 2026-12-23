@@ -618,7 +618,7 @@ Tests: `pip install -e .[test] && pytest`.
   2.1 km²), while a small site that a river crosses receives the whole basin. A channel
   20 m outside a site and one 5 m inside are therefore treated very differently. Compare
   `watershed_area_km2` with `watershed_area_50m_km2` to find these sites.
-* **Seams.** 195 refined watersheds keep short straight seams along 5 km tile edges where
+* **Seams.** In England, 195 refined watersheds keep short straight seams along 5 km tile edges where
   neighbouring tiles disagree (median 20 m; see step 9). A later check
   (`scripts/tile_edge_scan.py`) found seams hidden from that count, where a re-traced 50 m
   base had copied a seam (step 9, *Rebase*). The 83 affected watersheds were relabelled by
@@ -632,7 +632,9 @@ Tests: `pip install -e .[test] && pytest`.
   answer dropped 153 km² of the upper Kennet, Dun and Shalbourne above the site, which is
   not credible. 25 with longer seams keep a
   50 m boundary (`lidar_1m = False`), mostly the Broads and fens and levels with pumped
-  drainage.
+  drainage. In Wales 113 watersheds keep short seams, and 14 have straight runs of at least
+  50 m along tile edges (the longest 160 m); in Scotland 149 and 110 (many of them large
+  basins that share a few runs, the longest 858 m).
 
 ## Licence
 
