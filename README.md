@@ -34,7 +34,7 @@ and offers them zipped (about a quarter of the size); to make them locally, run
 | `ramsar_watersheds.parquet` (Ramsar sites) | 73 | 10 | 51 |
 | `sssi_watersheds.parquet` (Sites of Special Scientific Interest) | 4,128 | 1,087 | 1,422 |
 | **All sites** | **4,549** | **1,213** | **1,890** |
-| with 1 m boundaries (`lidar_1m`) | 4,518 | 1,211 | 1,224 |
+| with 1 m boundaries (`lidar_1m`) | 4,524 | 1,211 | 1,225 |
 
 A site that crosses a border is in both countries' files, with the polygon each country's
 agency publishes.
@@ -54,10 +54,10 @@ agency publishes.
 | `coastal_waters` | WFD coastal water bodies through which water reaches the site (steps 7–8) |
 | `coastal_water_ids` | WFD water body IDs of those coastal water bodies |
 | `watershed_cells` | number of 50 m land cells in the 50 m watershed (site cells included) |
-| `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8). `False` means every cell drains into the site directly (see caveats) |
+| `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8), or down a tidal river that floods the site (step 11). `False` means every cell drains into the site directly (see caveats) |
 | `watershed_area_km2` | area of the output geometry |
 | `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
-| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). The rest of the boundary, where there is no LIDAR, follows 50 m cells. `False` where neighbouring 1 m tiles still disagreed (step 9, *Seam fallback*: 25 watersheds in England and 12 in Scotland), and for watersheds outside the LIDAR coverage or that are only the site itself (6 in England, 2 in Wales, 654 in Scotland) |
+| `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). The rest of the boundary, where there is no LIDAR, follows 50 m cells. `False` where neighbouring 1 m tiles still disagreed (step 9, *Seam fallback*: 19 watersheds in England and 11 in Scotland), and for watersheds outside the LIDAR coverage or that are only the site itself (6 in England, 2 in Wales, 654 in Scotland) |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
 
 In England, for SPAs, SACs and Ramsar sites the Designated Sites View code is the `site_code`. For
@@ -297,19 +297,18 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
      edge borders the watershed, it is added back if it is at least 2,500 m² and the
      OpenStreetMap road density over it is at least 15 km per km²
      ([`_fill_urban`](src/protected_area_watersheds/refine.py)). This added 13.2 km² to 164 watersheds, a median of 0.02 km² each; the largest, 6 km² of Farnborough and Aldershot, joined Thames Basin Heaths SPA.
-   * **Seam fallback.** 25 watersheds still have seams totalling more than 2 km, or more
+   * **Seam fallback.** 19 watersheds still have seams totalling more than 2 km, or more
      than 250 m and 1% of their perimeter. They keep their (re-traced) 50 m geometry,
-     unioned with the site, and have `lidar_1m = False`. 25 of all 31 watersheds without
+     unioned with the site, and have `lidar_1m = False`. 21 of all 25 watersheds without
      1 m boundaries are over 10 km² (6 over 1,000 km²). Of the six largest, three are
      offshore sites whose watershed is the site itself (Dogger Bank, North Norfolk
      Sandbanks and Saturn Reef, Wight-Barfleur Reef) and three are the Broads (The Broads
      SAC, Broadland SPA and Ramsar). Most of the other fallbacks are fens and levels with
      pumped drainage, where the flat 1 m divides disagree by much more than the seams: the
-     Somerset Levels moors (Westhay Moor, Moorlinch, Catcott Edington and Chilton Moors,
-     North Moor), Nene Washes, Holme Fen, Horbling Fen and Epworth Turbary. Peak District
-     Dales (607 km²) and Witton Lime Beds (123 km²) are the largest inland exceptions. In the
-     refined watersheds, seams remain in 195, mostly short: 294 pieces, median 20 m,
-     24 km in all, and under 0.2% of the perimeter in 90% of these watersheds.
+     Somerset Levels moors (Westhay Moor, Moorlinch, Catcott Edington and Chilton Moors),
+     Nene Washes SAC, Holme Fen, Horbling Fen and Epworth Turbary. Witton Lime Beds (123 km²)
+     is the largest inland exception. In the refined watersheds, seams remain in 486,
+     mostly short: a median of 25 m and 35 km in all.
 
 10. **Wales and Scotland.** Each country is a separate run of steps 1–9 for its own sites
     ([`regions.py`](src/protected_area_watersheds/regions.py)), with the rules
@@ -339,9 +338,45 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
       runs inside the site ([`stranded.py`](src/protected_area_watersheds/stranded.py)).
       That removed 24 blocks from 18 Scottish watersheds (for example 907 km² of the Earn
       basin from Carey SSSI, on the river's bank, and 39 km² of the upper Jed Water from
-      Jedwater Woodlands SSSI) and one from Carn Gafallt SSSI in Wales (77 km²). Old Pulford
-      Brook Meadows SSSI in Wales and 35 watersheds in England still have such blocks (see
-      caveats).
+      Jedwater Woodlands SSSI) and one from Carn Gafallt SSSI in Wales (77 km²). The same
+      check then removed 28 blocks from 19 English watersheds that step 11 does not connect
+      to the river (for example 441 km² of the Stour from Piddles Wood SSSI, a wood above it).
+
+11. **Rivers that flood a site.** At 1 m a river counts as entering a site only if its mapped
+    channel runs inside the polygon (step 9, *Rebase*). That suits a wood on the bank or a cliff
+    above the river, but a floodplain meadow, marsh or reedbed is flooded by the river next to
+    it. On very flat ground the 1 m terrain can also lose a river that does run through a fen.
+    [`floodplain.py`](src/protected_area_watersheds/floodplain.py) finds those sites. A river
+    inside or within 100 m of an area of a site (its parts, grouped where under 100 m apart) is
+    connected to it if
+    * the watershed does not already hold it, its catchment is at least 1 km², and at least a
+      tenth of that is land the watershed lacks. This leaves out the stream that drains a lake;
+      a side arm counts with the catchment of the river that feeds it, and a second channel
+      beside the river (within 30 m for at least 50 m, and with no larger flow) counts with it;
+    * at least half the area lies in the river's 1 in 100 year flood zone (1 in 200 in
+      Scotland), within 3 km of the river. The zones are the Environment Agency's, Natural
+      Resources Wales' (which allow for climate change, unlike the other two) and SEPA's. Zones
+      that only the sea floods are left out; and
+    * at least a quarter of the area is mapped as floodplain or wetland habitat (Priority
+      Habitats Inventory, Phase 1 survey, Habitat Map of Scotland), or as woodland where at
+      least 75% of it floods. Blanket and raised bogs, which rain feeds, do not count.
+
+    Sites that are river channels themselves are left out, as are 12 sites checked by hand (such as
+    bat roosts, rock exposures, dry woodland on a bank and lochs that stand above the river
+    they drain to), and 16 that the inventories miss are let in (such as flooded gravel pits,
+    flood meadows and river gravels); both lists are in the code, with reasons. Beside a tidal
+    river the catchment is traced as in step 7: the land upstream counts, and nothing that
+    reaches the river below the site (as at Offham Marshes SSSI beside the Ouse, and six other
+    English sites). The river's 50 m catchment joins the site's base, its stretch at the site
+    joins the site as a starting point for the 1 m labels, and the new boundary is redrawn as
+    in step 9. Then the check for stranded blocks (step 10) runs again: where the 1 m terrain
+    takes a river elsewhere, part of the 50 m catchment is cut off, and is removed (six blocks
+    from five of these watersheds, for example 28 km² of the upper Brue from Shapwick Heath
+    SSSI, beside the South Drain, and 37 km² of the Pulford Brook, which now runs 300 m from
+    Old Pulford Brook Meadows SSSI). This step connected 139 watersheds in England, 10 in Wales
+    and 16 in Scotland. The largest gains are the Severn at Severn Ham SSSI, Tewkesbury (9,853
+    km²), the Trent at Lea Marsh SSSI (8,670 km²) and the Thames at Dumsey Meadow SSSI (8,215
+    km²).
 
 ### Validation
 
@@ -456,7 +491,8 @@ protected-area-watersheds --region scotland --workdir work_scotland --outdir out
 
 The run needs network access to `environment.data.gov.uk`, `datamap.gov.wales`,
 `api.os.uk` and the OS download host it redirects to, and for Scotland to
-`services1.arcgis.com` (NatureScot) and `map.sepa.org.uk` (SEPA).
+`services1.arcgis.com` (NatureScot) and `map.sepa.org.uk` (SEPA). Step 11 reads the flood
+zones and habitat maps from the same hosts.
 
 The 1 m refinement (step 9) runs after that, from the same `--workdir`. The commands below are
 those England went through, as the method was developed. A new region needs only this
@@ -473,7 +509,13 @@ r exact-run --outdir outputs/wales
 r exact-join --outdir outputs/wales --latest
 r assemble --outdir outputs/wales
 # catch-up round: exact-plan, exact-run, exact-join --latest, assemble
-python -m protected_area_watersheds.stranded prune --workdir work_wales --outdir outputs/wales
+python -m protected_area_watersheds.floodplain --workdir work_wales --outdir outputs/wales   # step 11
+python -m protected_area_watersheds.stranded prune --workdir work_wales --outdir outputs/wales --skip sssi:411   # sites step 11 connects
+r exact-floodplain --outdir outputs/wales   # adds the rivers' catchments, plans their boundaries
+r exact-run --outdir outputs/wales
+r exact-join --outdir outputs/wales --latest
+r assemble --outdir outputs/wales           # --sites LAYER:CODE ... updates only those rows
+python -m protected_area_watersheds.stranded prune --workdir work_wales --outdir outputs/wales   # blocks still cut off
 r assemble --outdir outputs/wales
 ```
 
@@ -576,8 +618,9 @@ Tests: `pip install -e .[test] && pytest`.
   river mouth (for example the Lincolnshire coast south of the Humber), inputs carried
   along the shore are not counted. Where water reaches a site only through tidal water or
   the sea (`via_sea = True`), the `estuaries` and `coastal_waters` columns name the water
-  bodies it passes through; use only `via_sea = False` sites, or rerun with `--no-plume`,
-  for land draining straight into each site.
+  bodies it passes through (empty for North Moor SSSI, whose river is tidal there but not mapped
+  as an estuary); use only `via_sea = False` sites, or rerun with `--no-plume`, for land
+  draining straight into each site.
 * **Large basins for small tidal sites:** a small intertidal or cliff-foot SSSI covering
   water on a large river's route to the sea (for example Middle Hope or Garden Cliff on
   the Severn) receives that whole basin, because the river passes it.
@@ -604,22 +647,17 @@ Tests: `pip install -e .[test] && pytest`.
   watersheds with 1 m boundaries follows 50 m cells) but not in Scotland (about 75%).
   Much of the Highlands and Islands has no open LIDAR, and it is patchy in the Borders and
   Dumfriesshire. `lidar_1m = True` means that some of the boundary is at 1 m, not all of it.
-* **Stranded blocks.** 35 watersheds in England, and Old Pulford Brook Meadows SSSI in Wales,
-  hold a block of a river basin that is cut off from the site, because the river passes
-  beside the site and not through it (step 10). In 14 of them the block is most of the
-  watershed, for example Portholme SAC (2,617 km² of the Great Ouse), Grimley Brick Pits
-  SSSI (4,818 km² of the Severn), Rye Meads SSSI and Walthamstow Marshes SSSI (the Lea).
-  Many of these sites are floodplain meadows and wetlands that the river can flood, so the
-  blocks were left in place. List them with `python -m protected_area_watersheds.stranded scan`.
-* **Riverside sites.** A site includes a river's upstream catchment only if the river's
-  mapped channel (OS Open Rivers) runs inside the site polygon at 1 m (step 9, *Rebase*).
-  Floodplain meadows and marshes beside a large river, but not containing its channel,
-  receive only their local slopes (for example Offham Marshes SSSI beside the tidal Ouse,
-  2.1 km²), while a small site that a river crosses receives the whole basin. A channel
-  20 m outside a site and one 5 m inside are therefore treated very differently. Compare
-  `watershed_area_km2` with `watershed_area_50m_km2` to find these sites.
-* **Seams.** In England, 195 refined watersheds keep short straight seams along 5 km tile edges where
-  neighbouring tiles disagree (median 20 m; see step 9). A later check
+* **Riverside sites.** A river counts as entering a site if its mapped channel (OS Open Rivers)
+  runs inside the polygon, or if it floods a floodplain or wetland site (step 11). Other
+  riverside sites receive only their local slopes, so a wood 20 m from a river and one the
+  river crosses are treated very differently. The flood zones behind step 11 ignore flood
+  defences, sluices and pumps: a meadow behind a flood bank counts as flooded. Many of these
+  watersheds are very large for the size of the site: Severn Ham SSSI at Tewkesbury (72 ha) has
+  9,854 km² of the Severn and Avon. Where the river reaches the site only in floods, the land
+  draining straight into it matters more the rest of the time. Compare `watershed_area_km2`
+  with `watershed_area_50m_km2` to find sites that the river rules changed.
+* **Seams.** In England, 486 refined watersheds keep short straight seams along 5 km tile edges where
+  neighbouring tiles disagree (median 25 m a watershed; see step 9). A later check
   (`scripts/tile_edge_scan.py`) found seams hidden from that count, where a re-traced 50 m
   base had copied a seam (step 9, *Rebase*). The 83 affected watersheds were relabelled by
   exact join (1,750 windows), which fixed Bomere, Shomere and Betton Pools SSSI (now
@@ -630,7 +668,7 @@ Tests: `pip install -e .[test] && pytest`.
   paths pass back and forth across the tile edge until the join falls back to the 50 m
   base. Kennet and Lambourn Floodplain SSSI keeps its earlier boundary: the relabelled
   answer dropped 153 km² of the upper Kennet, Dun and Shalbourne above the site, which is
-  not credible. 25 with longer seams keep a
+  not credible. 19 with longer seams keep a
   50 m boundary (`lidar_1m = False`), mostly the Broads and fens and levels with pumped
   drainage. In Wales 113 watersheds keep short seams, and 14 have straight runs of at least
   50 m along tile edges (the longest 160 m); in Scotland 149 and 110 (many of them large
@@ -662,6 +700,9 @@ Tests: `pip install -e .[test] && pytest`.
   > Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.
   > Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.
   > River Obstacles © Environment Agency copyright and/or database right 2021.
+  > Flood Zones © Environment Agency copyright and/or database right.
+  > Priority Habitats Inventory © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
+  > River flood map © Scottish Environment Protection Agency. Habitat Map of Scotland © NatureScot.
   > Obstacles to fish passage: © Scottish Environment Protection Agency and database right (OGL).
   > © OpenStreetMap contributors. © Overture Maps Foundation.
   > Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).

@@ -619,4 +619,33 @@ at 1 m, a rebase and a few catch-up passes, with every correction above applied.
   block (Portholme, Grimley Brick Pits, Walthamstow Marshes, Rye Meads, Geldeston Meadows,
   Thatcham Reed Beds and Kennet Valley Alderwoods among them). Many are floodplain meadows
   and wetlands beside a large river, where a strict reading of the river rule leaves only
-  local slopes although the river can flood the site. They were left as they are.
+  local slopes although the river can flood the site. They were first left
+  as they are, then settled by the rule below.
+* **Rivers beside floodplain sites.** Asking only whether a river runs inside the polygon also
+  left out rivers that never had a block: Offham Marshes SSSI had 2.1 km² beside the 427 km²
+  Ouse. The flood maps show which sites a river floods (README, step 11). Lessons from testing
+  the rule on the three countries:
+  * Merged river and sea flood zones connect coastal levels to small rivers at their edge
+    (the Gwent Levels). River flooding only is used.
+  * A lake always lies in its own flood zone, so levels decide: Cam Loch stands 5 m above
+    the river it drains to and is left out.
+  * Side arms carry no flow on the 50 m grid. Rye Meads SSSI lies beside an arm of the Lea with
+    0.5 km² of its own, fed by the river's 640 km².
+  * The 50 m grid's own flow can mislead. Some river lines cross the cells of a larger river
+    near a confluence, so those cells are left out of the trace (Crowle Borrow Pits SSSI fell
+    from 1,288 to 347 km²). The grid also sends the Welland down fen drains beside Baston and
+    Thurlby Fens SSSI, which is left out for that reason.
+  * A river can have two channels: at Wilbraham Fens SSSI the Little Wilbraham River and New Cut
+    run 20 m apart. The 50 m grid put the water in one and the 1 m terrain in the other, so the
+    first run missed the whole river. Comparing each new English watershed with the mapped
+    rivers upstream of its site found it. Of the 130 sites with mapped rivers upstream, 128 now
+    hold at least 90% of their length. The others are Ford Green Reedbed SSSI, whose brook is
+    mapped flowing backwards, and Catcott Edington and Chilton Moors SSSI, which keeps its 50 m
+    boundary.
+  * Of the 36 watersheds with stranded blocks, 17 are connected to a river and 19 lost the block
+    (for example Piddles Wood, which is 2% flooded, and Guy's Cliffe, a rock exposure with no
+    wetland). Three of the connected ones (Westhay Heath, Wilbraham Fens and Old Pulford Brook
+    Meadows) lost their block too, as it drains to a different river.
+  * Away from a site, 1 m flow paths do not depend on it, so windows labelled for other sites are
+    reused where every path leaves the window: in England 1,868 windows were joined that way
+    and 440 labelled.

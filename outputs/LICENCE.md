@@ -30,6 +30,9 @@ If you use or redistribute these files, include this attribution:
 > Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.
 > Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.
 > River Obstacles © Environment Agency copyright and/or database right 2021.
+> Flood Zones © Environment Agency copyright and/or database right.
+> Priority Habitats Inventory © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
+> River flood map © Scottish Environment Protection Agency. Habitat Map of Scotland © NatureScot.
 > Obstacles to fish passage: © Scottish Environment Protection Agency and database right (OGL).
 > © OpenStreetMap contributors. © Overture Maps Foundation.
 > Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
@@ -56,6 +59,12 @@ If you use or redistribute these files, include this attribution:
 | [Scottish Public Sector LiDAR DTM (national programme and phases 1–6) – 1m and 50cm](https://remotesensingdata.gov.scot/) | Scottish Government and partners (Scottish Remote Sensing Portal; [open data on AWS](https://registry.opendata.aws/scottish-lidar/)) | OGL v3.0 | 1 m boundaries in Scotland |
 | [River Obstacles](https://river-obstacles-theriverstrust.hub.arcgis.com/) (culverts) | Environment Agency and the Rivers Trust | OGL v3.0 | culverts opened in the 1 m DTM |
 | [Obstacles to fish passage](https://www.sepa.org.uk/environment/environmental-data/) (culverts; Hydrography map service, layer 5) | Scottish Environment Protection Agency | OGL v3.0 | culverts opened in the 1 m DTM in Scotland |
+| [Flood Map for Planning – Flood Zones](https://environment.data.gov.uk/dataset/04532375-a198-476e-985e-0579a0a11b47) | Environment Agency | OGL v3.0 | which sites a river floods in England |
+| [Flood Map for Planning Flood Zones – Rivers](https://datamap.gov.wales/layers/inspire-nrw:NRW_FLOODZONE_RIVERS) | Natural Resources Wales (DataMapWales) | OGL v3.0 | which sites a river floods in Wales |
+| [River Flooding – Medium Likelihood](https://www.sepa.org.uk/environment/environmental-data/) (Open map service) | Scottish Environment Protection Agency | OGL v3.0 | which sites a river floods in Scotland |
+| [Priority Habitats Inventory (England)](https://environment.data.gov.uk/dataset/92b43165-0dd0-4e69-a712-1e49bb5aa0d0) | Natural England | OGL v3.0 | which sites are floodplain or wetland in England |
+| Phase 1 habitat and vegetation survey, and [coastal and floodplain grazing marsh](https://datamap.gov.wales/layers/geonode:nrw_prty_hab_coast_grzng_marsh_and_floodpln_grsslnd) | Natural Resources Wales (DataMapWales) | none stated | which sites are floodplain or wetland in Wales (a test only: no habitat data is in the layers) |
+| [Habitat Map of Scotland](https://opendata.nature.scot/) | NatureScot and partners | none stated in the service | which sites are floodplain or wetland in Scotland (a test only: no habitat data is in the layers) |
 | [OpenStreetMap](https://www.openstreetmap.org/copyright) culverted waterways, canals, aqueducts, road and rail bridges, waterways under bridges, roads, tracks, railways and waterways, read from the [Overture Maps](https://overturemaps.org/) release 2026-11-18.0 | OpenStreetMap contributors; Overture Maps Foundation | ODbL v1.0 | culverts and bridges opened in the 1 m DTM, assumed culverts where watercourses cross roads and railways, where rivers pass under canals and other sites, and road density for dense urban areas (Produced Work) |
 
 The watersheds are a modelled product. They do not represent an official
