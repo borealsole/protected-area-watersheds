@@ -72,7 +72,10 @@ def check_layer(path: Path, sites: gpd.GeoDataFrame | None = None) -> dict[str, 
         out["holds every site"] = set(at) == set(g.site_code)
         if out["holds every site"]:
             poly = np.array([at[c] for c in g.site_code], dtype=object)
-            missed = shapely.area(shapely.difference(poly, shapely.buffer(g.geometry.values, 3.0)))
+            box = shapely.bounds(poly) + [-1, -1, 1, 1]
+            near = np.array([shapely.clip_by_rect(w, *b) for w, b in zip(g.geometry.values, box)], dtype=object)
+            # simplifying the outline moves it by up to 2 m, which leaves slivers: thin them away
+            missed = shapely.area(shapely.buffer(shapely.difference(poly, near), -1.5))
             out["has every site inside its watershed"] = bool((missed <= 0.001 * shapely.area(poly)).all())
     return {k: bool(v) for k, v in out.items()}
 

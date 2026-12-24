@@ -45,7 +45,7 @@ def main(argv=None) -> None:
     p.add_argument("--simplify", type=float, default=0.0,
                    help="Douglas-Peucker tolerance (m) applied to raster watershed outlines")
     p.add_argument("--workers", type=int, default=4, help="parallel worker processes")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true", help="log more detail")
     a = p.parse_args(argv)
 
     logging.basicConfig(

@@ -581,7 +581,7 @@ def main(argv=None) -> None:
     beside them."""
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.floodplain",
                                  description="Find the rivers beside floodplain sites that flood them.")
-    ap.add_argument("--workdir", type=Path, default=Path("work"))
+    ap.add_argument("--workdir", type=Path, default=Path("work"), help="work directory of the run (default: work)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="the assembled layers")
     ap.add_argument("--table", type=Path, help="write the table of candidates to this CSV")
     a = ap.parse_args(argv)

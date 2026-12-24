@@ -200,6 +200,16 @@ _session = requests.Session()
 _session.headers["User-Agent"] = "protected-area-watersheds (python-requests)"
 
 
+def save_parquet(df, path: Path) -> None:
+    """Write a table to ``path`` (making its folder) in one move: an interrupted run never
+    leaves half a file that the next one would take for a finished download."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".part")
+    df.to_parquet(tmp)
+    tmp.replace(path)
+
+
 def _get(url: str, **kw) -> requests.Response:
     """GET ``url``, trying again up to four times with growing pauses."""
     for attempt in range(5):

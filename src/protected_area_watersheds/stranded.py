@@ -318,9 +318,10 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.stranded",
                                  description="Find or remove watershed blocks cut off from their site.")
     ap.add_argument("command", choices=["scan", "prune"])
-    ap.add_argument("--workdir", type=Path, default=Path("work"))
+    ap.add_argument("--workdir", type=Path, default=Path("work"), help="work directory of the run (default: work)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="the assembled layers")
-    ap.add_argument("--min-km2", type=float, default=MIN_KM2)
+    ap.add_argument("--min-km2", type=float, default=MIN_KM2,
+                    help=f"smallest block to report or remove (default: {MIN_KM2})")
     ap.add_argument("--skip", nargs="*", default=[], help="sites to leave alone, as layer:site_code")
     ap.add_argument("--skip-floodplain", action="store_true",
                     help="also leave alone the sites that the flood maps connect to a river (floodplain.py): "

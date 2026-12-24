@@ -23,6 +23,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from .sources import save_parquet
+
 log = logging.getLogger(__name__)
 
 TILE = 5000
@@ -115,7 +117,7 @@ def wales_catalogue(cache_dir: Path) -> pd.DataFrame:
         if not js["features"] or start >= js.get("numberMatched", start):
             break
     df = pd.DataFrame(rows, columns=["ref", "year", "date", "url"])
-    df.to_parquet(path)
+    save_parquet(df, path)
     log.info("Wales: %d DTM tiles", len(df))
     return df
 
@@ -153,7 +155,7 @@ def scotland_catalogue(cache_dir: Path, squares: list[str]) -> pd.DataFrame:
                     continue
                 rows.append((name.split("_")[0], src, rank, f"{SCOT_BUCKET}/{key}"))
     df = pd.DataFrame(rows, columns=["ref", "source", "rank", "url"])
-    df.to_parquet(path)
+    save_parquet(df, path)
     log.info("Scotland: %d DTM tiles in %s", len(df), squares)
     return df
 

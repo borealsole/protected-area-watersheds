@@ -106,10 +106,26 @@ def inputs(workdir: Path) -> dict[str, dict]:
             if k == "ro_culverts":
                 text += f", {SEPA_OBSTACLES if e.points == 'sepa' else RO_URL.removesuffix('/query')}"
             want[f"refine/{k}_{e.name}.parquet"] = text
+    for f in sorted((workdir / "dtm_sources").glob("*_dtm_tiles*.parquet")):
+        country = f.name.split("_")[0].capitalize()
+        want[f"dtm_sources/{f.name}"] = f"Catalogue of the 1 m LIDAR tiles of {country} (dtm_sources.py)"
     out = {}
     for name, source in want.items():
         if (workdir / name).exists():
             out[name] = _describe(workdir / name, source)
+    return out
+
+
+def flood_maps(workdir: Path) -> dict:
+    """The flood zones and habitats read around the sites (:mod:`.floodplain`): how many boxes
+    and features, and when."""
+    out = {}
+    for name in ("floodzones", "habitats"):
+        files = list((Path(workdir) / name).glob("*.parquet"))
+        if files:
+            day = [time.strftime("%Y-%m-%d", time.gmtime(t(f.stat().st_mtime for f in files))) for t in (min, max)]
+            out[name] = {"boxes": len(files), "features": sum(pq.read_metadata(f).num_rows for f in files),
+                         "retrieved": " to ".join(dict.fromkeys(day))}
     return out
 
 
@@ -147,7 +163,7 @@ def record(workdir: Path) -> dict:
     region = region_of(workdir)
     return {"region": region.key, "bounds": list(region.bounds), "overture_release": OVERTURE_RELEASE,
             "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "software": software(),
-            "inputs": inputs(workdir), "lidar_1m": dtm_tiles(workdir)}
+            "inputs": inputs(workdir), "flood_maps": flood_maps(workdir), "lidar_1m": dtm_tiles(workdir)}
 
 
 def compare(a: dict, b: dict) -> list[tuple[str, str]]:

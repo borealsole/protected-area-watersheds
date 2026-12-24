@@ -47,6 +47,7 @@ from .regions import (  # noqa: F401 (re-exported)
     Extract,
     region_of,
 )
+from .sources import save_parquet
 
 log = logging.getLogger(__name__)
 
@@ -171,7 +172,6 @@ def _overture(kind: str, bbox, columns, extra=None):
     """Read one Overture type for a BNG ``bbox`` into a table (see :func:`_overture_dataset`)."""
     d, f = _overture_dataset(kind, bbox, extra)
     return d.to_table(filter=f, columns=columns + ["geometry"])
-
 
 
 def _to_bng(table, cols):
@@ -365,7 +365,6 @@ def osm_canals(dest: Path, bbox) -> Path:
     dest = Path(dest)
     if dest.exists():
         return dest
-    dest.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     for b in _scan("theme=base/type=water", bbox, ["subtype", "class", "source_tags"],
                    pc.field("subtype").isin(["stream", "river", "canal", "water"])):
@@ -382,9 +381,7 @@ def osm_canals(dest: Path, bbox) -> Path:
     g = gpd.GeoDataFrame({k: [r[j] for r in rows] for j, k in enumerate(("waterway", "bridge", "tunnel", "name"))},
                          geometry=geom, crs=27700)
     g = g[g.intersects(shapely.box(*bbox))]
-    tmp = dest.with_suffix(".part")
-    g.to_parquet(tmp)
-    tmp.replace(dest)
+    save_parquet(g, dest)
     log.info("OSM canals: %d lines; waterways on bridges: %d", (g.waterway == "canal").sum(), g.bridge.notna().sum())
     return dest
 
@@ -425,7 +422,7 @@ def all_extracts(cache_dir: Path) -> list[dict[str, Path]]:
 def _clip(src: Path, dest: Path, bbox) -> Path:
     """Write the features of GeoParquet ``src`` that intersect ``bbox`` to ``dest``."""
     g = gpd.read_parquet(src)
-    g[g.intersects(shapely.box(*bbox))].to_parquet(dest)
+    save_parquet(g[g.intersects(shapely.box(*bbox))], dest)
     return dest
 
 
@@ -471,12 +468,12 @@ def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
 
     if not paths["ro_culverts"].exists() and spec is not None and spec.points == "sepa":
         g = sepa_culverts(cache_dir)
-        g[["id", "barrier_type", "geometry"]].to_parquet(paths["ro_culverts"])
+        save_parquet(g[["id", "barrier_type", "geometry"]], paths["ro_culverts"])
         log.info("SEPA obstacles: %d culverts", len(g))
     if not paths["ro_culverts"].exists():
         g = river_obstacle_culverts(bbox, cache_dir)
         keep = [c for c in ("objectid", "ea_obstructid", "watercourse", "verification_status") if c in g]
-        g[keep + ["geometry"]].to_parquet(paths["ro_culverts"])
+        save_parquet(g[keep + ["geometry"]], paths["ro_culverts"])
         log.info("River Obstacles: %d culverts", len(g))
 
     if not (paths["osm_culverts"].exists() and paths["osm_bridge_waterways"].exists()):
@@ -503,7 +500,7 @@ def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
         cg = gpd.GeoDataFrame({"waterway": [c[0] for c in culv], "tunnel": [c[1] for c in culv]},
                               geometry=shapely.transform(np.array([c[2] for c in culv]), lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1]))),
                               crs=27700)
-        cg[cg.intersects(shapely.box(*bbox))].to_parquet(paths["osm_culverts"])
+        save_parquet(cg[cg.intersects(shapely.box(*bbox))], paths["osm_culverts"])
         del culv
         bridges = []
         t = time.time()
@@ -526,7 +523,7 @@ def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
         ib, iw = wg.sindex.query(bg, predicate="intersects")
         parts = shapely.intersection(np.asarray(wg.values)[iw], zones[ib])
         parts = [p for p in shapely.get_parts(parts) if p.geom_type == "LineString" and p.length > 0]
-        gpd.GeoDataFrame(geometry=parts, crs=27700).to_parquet(paths["osm_bridge_waterways"])
+        save_parquet(gpd.GeoDataFrame(geometry=parts, crs=27700), paths["osm_bridge_waterways"])
         log.info("OSM waterways under bridges: %d pieces", len(parts))
     return paths
 
@@ -566,8 +563,8 @@ def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
             ok = ((s_ == "road") & np.isin(c_, list(NETWORK_ROAD_CLASSES))) | \
                  ((s_ == "rail") & np.isin(c_, list(NETWORK_RAIL_CLASSES)))
             sub.append(s_[ok]); cls.append(c_[ok]); geoms.append(g[ok])
-        gpd.GeoDataFrame({"subtype": np.concatenate(sub), "class": np.concatenate(cls)},
-                         geometry=tr(np.concatenate(geoms)), crs=27700).to_parquet(paths["roads"])
+        save_parquet(gpd.GeoDataFrame({"subtype": np.concatenate(sub), "class": np.concatenate(cls)},
+                                      geometry=tr(np.concatenate(geoms)), crs=27700), paths["roads"])
     if not paths["waterways"].exists():
         ww, geoms = [], []
         for b in _scan("theme=base/type=water", bbox, ["subtype", "class", "source_tags"],
@@ -580,7 +577,7 @@ def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
                 if (ok and w in ("river", "stream", "drain", "ditch")
                         and tg.get("tunnel") not in TUNNEL_VALUES):
                     ww.append(w); geoms.append(gg)
-        gpd.GeoDataFrame({"waterway": ww}, geometry=tr(np.array(geoms)), crs=27700).to_parquet(paths["waterways"])
+        save_parquet(gpd.GeoDataFrame({"waterway": ww}, geometry=tr(np.array(geoms)), crs=27700), paths["waterways"])
     return paths
 
 
@@ -650,7 +647,7 @@ def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, nam
             line = min(shapely.get_parts(line), key=lambda g: g.distance(p))
         d = line.project(p)
         geoms.append(shapely.ops.substring(line, max(d - CROSSING_HALF_M, 0), min(d + CROSSING_HALF_M, line.length)))
-    gpd.GeoDataFrame({"source": src[keep], "crossing": kind[keep]}, geometry=geoms, crs=27700).to_parquet(out)
+    save_parquet(gpd.GeoDataFrame({"source": src[keep], "crossing": kind[keep]}, geometry=geoms, crs=27700), out)
     log.info("crossing culverts: %d (of %d crossings; %d already have a culvert or bridge)",
              int(keep.sum()), len(pt), int(near.sum()))
     return out

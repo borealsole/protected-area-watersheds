@@ -243,7 +243,8 @@ class Downloads:
                         ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]
                 r = self._request("POST", SEARCH_URL, json={"type": "Polygon", "coordinates": [ring]},
                                   headers={"Content-Type": "application/geo+json"})
-                cache.write_text(r.text)
+                cache.with_suffix(".part").write_text(r.text)
+                cache.with_suffix(".part").replace(cache)
             for res in json.loads(cache.read_text()).get("results", []):
                 if (res["product"]["id"], res["year"]["id"], res["resolution"]["id"]) != (PRODUCT, YEAR, RESOLUTION):
                     continue
@@ -332,6 +333,8 @@ def _to_1m(path: Path) -> None:
     so the cache holds the rows of tiles a run needs.  Other files are left as they are."""
     from rasterio.enums import Resampling
 
+    if zipfile.is_zipfile(path):
+        return
     try:
         src = rasterio.open(path)
     except rasterio.errors.RasterioError:
@@ -490,14 +493,15 @@ def base50_dir(workdir: Path, outdir: Path) -> Path:
     """A copy of the 50 m layers, kept as the fixed input of the refinement."""
     d = Path(workdir) / "refine" / "base50"
     if not d.exists():
-        d.mkdir(parents=True)
+        part = d.with_name("base50.part")
+        part.mkdir(parents=True, exist_ok=True)
         for k in LAYERS:
             src = Path(outdir) / f"{k}_watersheds.parquet"
             md = pq.read_metadata(src).metadata or {}
             if b"source_dtm_1m" in md:
-                shutil.rmtree(d)
                 raise RuntimeError(f"{src} is already refined; restore the 50 m layers first")
-            shutil.copy2(src, d / src.name)
+            shutil.copy2(src, part / src.name)
+        part.replace(d)
     return d
 
 
@@ -568,8 +572,9 @@ def prepare(workdir: Path, outdir: Path, dl: Downloads) -> Path:
     have = {k: v for k, v in windows.items() if k in index}
     log.info("%d windows need refining; %d have DTM tiles (%d 50 km searches)",
              len(windows), len(have), len(squares))
-    with open(path, "wb") as f:
+    with open(path.with_suffix(".part"), "wb") as f:
         pickle.dump({"windows": windows, "index": index}, f)
+    path.with_suffix(".part").replace(path)
     return path
 
 
