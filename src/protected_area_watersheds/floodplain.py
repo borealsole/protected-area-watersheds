@@ -14,7 +14,8 @@ connected to it if
 * the site's watershed does not hold it (it leaves out most of the banks at the site, or is
   under half the size of the river's catchment), the catchment is at least :data:`MIN_KM2`,
   and the river has not just run through the area (as the burn leaving a loch has).  A side
-  arm has the catchment of the river that feeds it (:func:`feeder`);
+  arm has the catchment of the river that feeds it (:func:`feeder`), and a twin channel
+  close beside the river counts with it (:func:`twins`);
 * at least :data:`NEW_SHARE` of its catchment, and :data:`MIN_KM2`, is land the watershed does
   not hold (a block cut off from the site, see :mod:`.stranded`, does not count as held);
 * at least :data:`FLOOD_SHARE` of the area lies in the 1 in 100 year flood zone (1 in 200 in
@@ -75,6 +76,7 @@ NEW_SHARE = 0.1  # share of the river's catchment that must be new to the waters
 THROUGH_SHARE = 0.5  # share of the river's flow that must not have come through the site
 CHANNEL_M, CHANNEL_SHARE = 30.0, 0.5  # a site mostly this close to its own river is a river
 STEP_M = 10.0  # m: spacing of the points that test where a river runs
+TWIN_M, TWIN_MIN_M = 30.0, 50.0  # m: a second channel this close to the river, for at least this far
 JOIN_M = 3.0  # m: gaps bridged in the flood zone (tile lines, narrow banks)
 
 # Sites that pass the tests but are designated for something a river does not feed.
@@ -407,6 +409,28 @@ def stretch(line, link, grid: dict):
     return shapely.multilinestrings(out) if out else shapely.MultiLineString()
 
 
+def twins(line, k: int, rivers: Rivers, grid: dict):
+    """The parts of other mapped channels that run beside ``line``, a stretch of river ``k``.
+
+    Some fen and mill rivers have two channels a few metres apart (the Little Wilbraham River
+    and New Cut), and the 1 m terrain can put the river in either, while the 50 m grid sees
+    one.  A channel with a catchment of its own, much larger than the river's, is another
+    river, not a twin."""
+    near = shapely.buffer(line, TWIN_M, cap_style="flat")
+    at = rivers.tree.query(near, predicate="intersects")
+    limit = FEED_RATIO * max(feeder(k, rivers, grid)[1], MIN_KM2)
+    out = []
+    for j in map(int, at):
+        if j == k or rivers.canal[j]:
+            continue
+        part = shapely.difference(shapely.intersection(rivers.geom[j], near), shapely.buffer(line, 2.0))
+        part = shapely.get_parts(shapely.line_merge(part))
+        part = part[shapely.length(part) >= TWIN_MIN_M]  # a stream that only crosses leaves short stubs
+        if len(part) and _flow(rivers.geom[j], grid) <= limit:
+            out += list(part)
+    return shapely.multilinestrings(out) if out else shapely.MultiLineString()
+
+
 def new_land(line, watershed, grid: dict, work: dict) -> tuple[float, float, bool]:
     """The 50 m catchment (km2) of a stretch of river, the part ``watershed`` lacks, and
     whether over :data:`MIN_KM2` of it comes down through tidal water."""
@@ -464,7 +488,7 @@ def _flooded_site(i: int) -> list[dict]:
                 continue
             km2, extra, tidal = new_land(line, _F["sheds"][i], grid, _F["work"])
             if extra >= max(MIN_KM2, NEW_SHARE * km2):
-                new.append((k, line, km2, extra, tidal))
+                new.append((k, shapely.union(line, twins(line, k, rivers, grid)), km2, extra, tidal))
         if new:
             out.append(dict(site=i, area=area, flooded=share, new=new))
     return out

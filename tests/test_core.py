@@ -947,6 +947,23 @@ def test_stretch_leaves_out_a_larger_rivers_cells():
     assert floodplain.stretch(shapely.LineString([(1010, 300), (1010, 200)]), link, grid).is_empty
 
 
+def test_twin_channel_counts_with_its_river():
+    """A second channel 20 m away that the 50 m grid leaves dry is the same river; a
+    crossing stream, a canal and a larger river beside it are not."""
+    from protected_area_watersheds import floodplain, stranded
+
+    grid = _flat_grid(acc=4000)  # 10 km2
+    links = _links([(1010, 2900), (1010, 100)], [(1030, 2900), (1030, 100)], [(500, 900), (1500, 900)])
+    line = shapely.LineString([(1010, 1400), (1010, 800)])
+    assert floodplain.twins(line, 0, stranded.Rivers(links), grid).bounds == (1030, 800, 1030, 1400)
+    links.loc[1, "form"] = "canal"
+    assert floodplain.twins(line, 0, stranded.Rivers(links), grid).is_empty
+    grid["acc"].reshape(60, 60)[:, 21] = 400_000  # the cells at x = 1,050-1,100 m: a large river
+    links = _links([(1030, 2900), (1030, 100)], [(1055, 2900), (1055, 100)])
+    line = shapely.LineString([(1030, 1400), (1030, 800)])
+    assert floodplain.twins(line, 0, stranded.Rivers(links), grid).is_empty
+
+
 def test_side_arm_takes_its_rivers_catchment():
     from protected_area_watersheds import floodplain, stranded
 
