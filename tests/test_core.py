@@ -261,6 +261,14 @@ def test_via_sea_flags_land_reaching_site_through_water(tmp_path):
     assert mouth["via_sea"] and mouth["water_bodies"] == (1,)
     assert mouth["watershed_cells"] > 100
 
+    # a marine site holding more sea than there is land behind it: its own sea cells are in
+    # its direct trace, and must not hide the river that comes in down the inlet
+    marine = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(0, n, 13, n))))
+    assert marine["site_cells"] > marine["watershed_cells"] and marine["via_sea"]
+    # the same site away from the inlets has only land that drains straight into it
+    coast = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(26, n, 13, n))))
+    assert coast["watershed_cells"] and not coast["via_sea"]
+
 
 def test_lidar_esri_directions_and_window_edges():
     from protected_area_watersheds.lidar import window_directions

@@ -143,8 +143,9 @@ def delineate(task):
     if _WB is not None:
         lab = _WB[traced[_WATER[traced] == 1]]
         wb = tuple(int(v) for v in np.unique(lab[lab > 0]))
-    # Land not in the site's own trace reaches it only across tidal water or sea.
-    via_sea = cells.size > direct.size and _has_extra(cells, direct, all_cells)
+    # Land not in the site's own trace reaches it only across tidal water or sea.  (Their
+    # sizes say nothing: ``direct`` holds the site's own sea cells, ``cells`` does not.)
+    via_sea = traced is not direct and _has_extra(cells, direct, all_cells)
     if cells.size:
         ws = cells_to_polygon(cells, _G)
         if _SIMPLIFY > 0:
