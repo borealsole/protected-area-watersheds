@@ -632,11 +632,11 @@ def test_dense_urban_block_enclosed_by_the_watershed_is_added():
 
     g = shapely.box(0, 0, 1000, 1000).difference(shapely.box(400, 400, 600, 600))
     p50 = shapely.box(0, 0, 1000, 1000)
-    n = R.GRID_N * R.CELL // R.DENSITY_CELL
-    R._A["density"] = np.full((n, n), 20.0, np.float32)
+    nr, nc = R.GRID_R * R.CELL // R.DENSITY_CELL, R.GRID_C * R.CELL // R.DENSITY_CELL
+    R._A["density"] = np.full((nr, nc), 20.0, np.float32)
     try:
         assert R._fill_urban(g, p50).area == p50.area
-        R._A["density"] = np.full((n, n), 5.0, np.float32)
+        R._A["density"] = np.full((nr, nc), 5.0, np.float32)
         assert R._fill_urban(g, p50).area == g.area
     finally:
         R._A.clear()
@@ -684,7 +684,8 @@ def test_routed_mask_gives_undrawn_water_its_route(monkeypatch):
 
     import protected_area_watersheds.refine as R
 
-    for k, v in {"GRID_N": 40, "CELL": 50, "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
+    for k, v in {"GRID_R": 40, "GRID_C": 40, "GRID_TOP": 2000, "GRID_TOPC": 40, "CELL": 50,
+                 "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
         monkeypatch.setattr(R, k, v)
     n = 40
     route = np.full(n * n, 6, np.uint8)  # land drains north, away from the water
@@ -731,3 +732,303 @@ def test_assembly_leaves_open_sea_out_but_keeps_the_site():
     assert g.contains(site)
     assert not g.intersects(shapely.box(T - 400, 400, T - 100, T - 400))  # sea left out
     assert abs(g.area - (2 * T * T - 500 * T)) < 1.0
+
+
+def test_routed_mask_on_an_offset_grid(monkeypatch):
+    """A grid whose bottom edge is not northing 0 (Scotland's) indexes rows from its top."""
+    import protected_area_watersheds.refine as R
+
+    for k, v in {"GRID_R": 40, "GRID_C": 30, "GRID_TOP": 3000, "GRID_TOPC": 60, "CELL": 50,
+                 "TILE": 500, "MARGIN": 50, "WIN": 12}.items():
+        monkeypatch.setattr(R, k, v)
+    nr, nc = 40, 30
+    route = np.full(nr * nc, 6, np.uint8)
+    water = np.zeros(nr * nc, np.uint8)
+    sea = np.zeros(nr * nc, np.uint8)
+    d8 = np.zeros(nr * nc, np.uint8)
+    for c in range(9, 21):  # undrawn channel on row 25 draining east into the site
+        route[25 * nc + c], water[25 * nc + c], sea[25 * nc + c] = 0, 1, 1
+    rt = {"route": route, "water": water, "sea": sea, "d8": d8}
+    # rows 24-26 (northings 3000 - 27*50 .. 3000 - 24*50), columns 16-20
+    geom = shapely.box(16 * 50, 3000 - 27 * 50, 21 * 50, 3000 - 24 * 50)
+    key = (1, 3)  # window top northing 2000 + 50 -> row 19; columns 9-20
+    m = np.zeros((12, 12), bool)
+    out = R._routed_mask(key, geom, m, rt)
+    assert out[25 - 19].all() and out.sum() == 12  # the whole channel reaches the site
+
+
+def test_set_grid_reads_the_region(tmp_path):
+    import protected_area_watersheds.refine as R
+    from protected_area_watersheds.regions import write_region
+
+    write_region(tmp_path, "scotland")
+    try:
+        R.set_grid(tmp_path)
+        assert (R.GRID_TOP, R.GRID_R, R.GRID_C) == (1230000, 15000, 9800)
+        g = R._grid()
+        assert (g.nrows, g.ncols, g.ymin) == (15000, 9800, 480000.0)
+    finally:
+        R.set_grid(tmp_path / "england")  # no region.json: England
+    assert (R.GRID_TOP, R.GRID_R, R.GRID_C) == (700000, 14000, 14000)
+
+
+def test_refine_seed_rule_lets_rivers_pass_under_a_canal():
+    """A river crossing a site inside a mapped structure (an aqueduct carrying a canal, a
+    long culvert) never seeds it, whatever the 50 m model says; any other river through a
+    site (a meadow, a wetland, a lake) seeds it as before, also where a short culvert or
+    one covering only part of its way lies in the site."""
+    import shapely
+
+    from protected_area_watersheds.refine import PIPED_MIN_M, UNDER_M, WIN, F, _raster, _site_seeds
+
+    size = WIN * F
+    bbox = (0, 0, size, size)
+    canal = shapely.box(1000, 2000, 3000, 2030)  # 30 m wide, west to east
+    rivers = np.zeros((size, size), bool)
+    rivers[size - 3000:size - 1000, 2000] = True  # a river from north to south, under it
+    cross = (size - 2015) * size + 2000
+    all50 = np.ones((WIN, WIN), bool)
+
+    def seeds(site, rivers, line=None, under_min=0.0, cap="round"):
+        under = None if line is None else _raster([shapely.LineString(line).buffer(UNDER_M, cap_style=cap)], bbox)
+        return set(_site_seeds(site, bbox, rivers, all50, under=under, under_min=under_min).tolist())
+
+    assert cross in seeds(canal, rivers)
+    s = seeds(canal, rivers, [(1500, 2015), (2500, 2015)])
+    assert cross not in s and cross + 10 not in s  # nor the canal's cells over the river
+    assert cross + 100 in s  # the rest of the canal does
+    # a meadow the river flows through: a culvert under a track covers part of its way
+    meadow = shapely.box(1800, 1700, 2200, 2300)
+    inside = (size - 2000) * size + 2000
+    assert inside in seeds(meadow, rivers, [(2000, 1900), (2000, 2100)], PIPED_MIN_M, "flat")
+    # piped all the way: it passes under the site, unless the site is just a clipped corner
+    whole = [(2000, 1650), (2000, 2350)]
+    assert inside not in seeds(meadow, rivers, whole, PIPED_MIN_M, "flat")
+    strip = shapely.box(1800, 1985, 2200, 2015)
+    assert inside in seeds(strip, rivers, whole, PIPED_MIN_M, "flat")
+    # a river that flows into a lake through a culvert and ends there is not crossing it
+    lake = shapely.box(1900, 2500, 2100, 3100)
+    short = rivers.copy()
+    short[:size - 2700, 2000] = False  # the river ends in the lake
+    end = (size - 2600) * size + 2000
+    assert end in seeds(lake, short, [(2000, 2450), (2000, 2700)], PIPED_MIN_M, "flat")
+
+
+def test_refine_canal_sites():
+    """A site is a canal when most of its area lies along an OSM canal."""
+    import geopandas as gpd
+    import shapely
+
+    from protected_area_watersheds.refine import _canal_sites
+
+    canal = gpd.GeoSeries([shapely.LineString([(0, 0), (1000, 0)])], crs=27700)
+    sites = gpd.GeoSeries([shapely.box(100, -15, 900, 15), shapely.box(100, -300, 900, 300),
+                           shapely.box(5000, 0, 5100, 100)], crs=27700)
+    assert _canal_sites(sites, canal).tolist() == [True, False, False]
+    assert not _canal_sites(sites, canal[:0]).any()
+
+
+def _links(*lines, form="inlandRiver"):
+    """Open Rivers style links joined end to end within each line."""
+    import geopandas as gpd
+
+    rows = []
+    for n, pts in enumerate(lines):
+        for k in range(len(pts) - 1):
+            rows.append(dict(form=form, flow_direction="in direction", start_node=f"{n}.{k}",
+                             end_node=f"{n}.{k + 1}", geometry=shapely.LineString(pts[k:k + 2])))
+    return gpd.GeoDataFrame(rows, crs=27700)
+
+
+def test_stranded_block_followed_down_the_flow_grid():
+    """A block upstream of land outside the watershed is stranded; the path's gap is counted
+    in 50 m cells and ends at the site."""
+    from protected_area_watersheds import stranded
+
+    nr = nc = 40
+    d8 = np.full(nr * nc, 2, np.uint8)  # everything flows south
+    acc = np.repeat(np.arange(1, nr + 1), nc)
+    grid = dict(x0=0, y1=nr * 50, nr=nr, nc=nc, d8=d8, acc=acc, sea=np.zeros(nr * nc, bool), water=None)
+    site = shapely.box(500, 0, 1000, 300)
+    block = shapely.box(500, 1500, 1000, 2000)
+    near = shapely.box(500, 0, 1000, 600)
+    geom = shapely.union(block, near)
+    assert len(stranded.blocks(geom)) == 2
+    gap, meets = stranded.follow_outlet(block, geom, site, grid)
+    assert meets == "watershed" and gap == 18  # 1,500 m down to 600 m
+    gap, meets = stranded.follow_outlet(block, shapely.union(block, site), site, grid)
+    assert meets == "site" and gap > stranded.GAP_CELLS
+    # tidal water on the way ends the path there
+    grid["sea"] = np.repeat(np.arange(nr) == 20, nc)
+    assert stranded.follow_outlet(block, geom, site, grid)[1] == "tidal"
+
+
+def test_stranded_block_kept_when_its_river_runs_inside_the_site():
+    from protected_area_watersheds import stranded
+
+    site = shapely.box(0, 0, 100, 100)
+    block = shapely.box(0, 500, 100, 600)
+    through = _links([(50, 550), (50, 300), (50, -50)])
+    beside = _links([(50, 550), (150, 300), (150, -50)])
+    assert stranded.Rivers(through).inside_m(block, site) == 100
+    assert stranded.Rivers(beside).inside_m(block, site) == 0
+    # flowing the other way, the river never comes down to the site; a canal never counts
+    assert stranded.Rivers(through.assign(flow_direction="in opposite direction")).inside_m(block, site) == 0
+    assert stranded.Rivers(_links([(50, 550), (50, -50)], form="canal")).inside_m(block, site) == 0
+
+
+def _flat_grid(n=60, acc=2000):
+    return dict(x0=0, y1=n * 50, nr=n, nc=n, acc=np.full(n * n, acc))
+
+
+def test_river_beside_a_flooded_meadow_is_connected():
+    """A river 20 m outside a meadow floods it if the flood zone joins them; one the
+    watershed holds already, or that has just left the site, is not counted again."""
+    import geopandas as gpd
+
+    from protected_area_watersheds import floodplain, stranded
+
+    meadow = shapely.box(1000, 1000, 1200, 1400)
+    slopes = shapely.box(1000, 1000, 1500, 1400)
+    rivers = stranded.Rivers(_links([(980, 2000), (980, 1200), (980, 500)]))
+    grid = _flat_grid()
+    assert floodplain.passing(meadow, slopes, rivers, grid) == [0, 1]
+    assert floodplain.passing(meadow, shapely.box(900, 400, 4000, 2100), rivers, grid) == []
+    # a watershed far smaller than the river's 5 km2 holds the bank, not the river
+    assert floodplain.passing(meadow, shapely.box(900, 400, 1500, 2100), rivers, grid) == [0, 1]
+    # nor does it hold a river that runs inside the site; the reach that enters it counts
+    inner = shapely.box(960, 1000, 1200, 1400)
+    assert floodplain.passing(inner, shapely.box(900, 400, 1500, 2100), rivers, grid) == [0, 1]
+    assert floodplain.passing(inner, shapely.box(900, 400, 4000, 2100), rivers, grid) == []
+    assert not floodplain.through(inner, 0, rivers, grid) and floodplain.through(inner, 1, rivers, grid)
+    assert floodplain.passing(meadow, slopes, rivers, _flat_grid(acc=100)) == []  # 0.25 km2
+    zone = gpd.GeoSeries([shapely.box(900, 500, 1150, 2000)], crs=27700)
+    used, share = floodplain.flooded(meadow, [0, 1], rivers, zone)
+    assert used == [0, 1] and abs(share - 0.75) < 0.03
+    # a flood zone the river does not reach (surface water, another river) does not count
+    apart = gpd.GeoSeries([shapely.box(1050, 900, 1300, 1500)], crs=27700)
+    assert floodplain.flooded(meadow, [0, 1], rivers, apart) == ([], 0.0)
+    # the burn leaving a loch passes close to it, but its water has been through the loch
+    burn = stranded.Rivers(_links([(1100, 1800), (1100, 1050), (1100, 960), (1300, 940)]))
+    assert floodplain.through(meadow, 2, burn, grid) and not floodplain.through(meadow, 1, rivers, grid)
+
+
+def test_tidal_river_brings_the_land_upstream_only():
+    """Beside a tidal reach the trace follows river water down through it: the land above
+    the site counts, that draining to the estuary below does not."""
+    from protected_area_watersheds import floodplain
+
+    n = 60
+    south = np.full(n * n, 2, np.uint8).reshape(n, n)
+    route = south.copy()
+    route[45, :19], route[45, 20:] = 0, 4  # a row far below the site drains across to the river
+    water = np.zeros((n, n), np.uint8)
+    water[20:, 19] = 1  # the river is tidal from y = 2,000 m down
+    grid = dict(_flat_grid(n), d8=south.reshape(-1), route=route.reshape(-1), sea=np.zeros(n * n, np.uint8),
+                water=water.reshape(-1))
+    old = floodplain.MIN_KM2
+    floodplain.MIN_KM2 = 0.01
+    try:
+        total, new, tidal = floodplain.new_land(shapely.LineString([(980, 1200), (980, 1000)]),
+                                                shapely.box(0, 0, 1, 1), grid, {})
+    finally:
+        floodplain.MIN_KM2 = old
+    assert tidal and total == new == 40 * 0.0025
+
+
+def test_stretch_leaves_out_a_larger_rivers_cells():
+    from protected_area_watersheds import floodplain
+
+    grid = _flat_grid(acc=4000)  # 10 km2
+    grid["acc"].reshape(60, 60)[50:, :] = 400_000  # a large river's cells from y = 500 m down
+    link = shapely.LineString([(1010, 2900), (1010, 100)])
+    got = floodplain.stretch(link, link, grid)
+    assert abs(got.bounds[1] - 500) <= 10 and got.bounds[3] == 2900
+    assert floodplain.stretch(shapely.LineString([(1010, 300), (1010, 200)]), link, grid).is_empty
+
+
+def test_twin_channel_counts_with_its_river():
+    """A second channel 20 m away that the 50 m grid leaves dry is the same river; a
+    crossing stream, a canal and a larger river beside it are not."""
+    from protected_area_watersheds import floodplain, stranded
+
+    grid = _flat_grid(acc=4000)  # 10 km2
+    links = _links([(1010, 2900), (1010, 100)], [(1030, 2900), (1030, 100)], [(500, 900), (1500, 900)])
+    line = shapely.LineString([(1010, 1400), (1010, 800)])
+    assert floodplain.twins(line, 0, stranded.Rivers(links), grid).bounds == (1030, 800, 1030, 1400)
+    links.loc[1, "form"] = "canal"
+    assert floodplain.twins(line, 0, stranded.Rivers(links), grid).is_empty
+    grid["acc"].reshape(60, 60)[:, 21] = 400_000  # the cells at x = 1,050-1,100 m: a large river
+    links = _links([(1030, 2900), (1030, 100)], [(1055, 2900), (1055, 100)])
+    line = shapely.LineString([(1030, 1400), (1030, 800)])
+    assert floodplain.twins(line, 0, stranded.Rivers(links), grid).is_empty
+
+
+def test_side_arm_takes_its_rivers_catchment():
+    from protected_area_watersheds import floodplain, stranded
+
+    rivers = stranded.Rivers(_links([(1000, 2900), (1000, 2000), (1000, 100)], [(1000, 2000), (1500, 1500)]))
+    rivers.start[2] = rivers.end[0]  # the arm leaves the river where its first link ends
+    rivers.into = {}
+    for k, b in enumerate(rivers.end):
+        rivers.into.setdefault(b, []).append(k)
+    grid = _flat_grid(acc=4)
+    grid["acc"].reshape(60, 60)[:, 20] = 4000  # the river's column of the flow grid
+    assert floodplain.feeder(1, rivers, grid) == (1, 10.0)
+    assert floodplain.feeder(2, rivers, grid) == (0, 10.0)
+
+
+def test_areas_group_close_parts():
+    from protected_area_watersheds import floodplain
+
+    a, b, c = shapely.box(0, 0, 100, 100), shapely.box(150, 0, 250, 100), shapely.box(900, 0, 1000, 100)
+    crumb = shapely.box(2000, 0, 2010, 10)
+    got = floodplain.areas(shapely.multipolygons([a, b, c, crumb]))
+    assert sorted(round(g.area) for g in got) == [10000, 20000]
+
+
+def test_river_site_is_mostly_channel():
+    from protected_area_watersheds import floodplain, stranded
+
+    rivers = stranded.Rivers(_links([(0, 0), (0, 2000)]))
+    assert floodplain.river_site(shapely.box(-15, 0, 15, 2000), rivers)
+    assert not floodplain.river_site(shapely.box(-300, 0, 300, 2000), rivers)
+
+
+def test_borrowed_labelling_shares_paths_of_another_site(tmp_path):
+    from protected_area_watersheds import refine as R
+
+    (tmp_path / "exact").mkdir()
+    ex = np.arange(16, dtype=np.int64).reshape(4, 4)
+    np.savez(tmp_path / "exact" / "3_4_1_0.npz", sites=np.array([7]), out=np.ones((4, 4), np.uint64), exit=ex)
+    ends = ex.copy()
+    ends[0, 0] = -1  # a path that ends inside takes its own site's 50 m answer: not shared
+    np.savez(tmp_path / "exact" / "5_4_1_0.npz", sites=np.array([7]), out=np.ones((4, 4), np.uint64), exit=ends)
+    left = R._borrow(tmp_path, 2, {(3, 4): {9, 8}, (5, 4): {9}, (6, 4): {9}}, workers=1)
+    assert left == {(5, 4): {9}, (6, 4): {9}}
+    done = R._exact_done(tmp_path)
+    got = R._load_exact(done[((3, 4), 9)])
+    assert got["sites"].tolist() == [8, 9] and (got["exit"] == ex).all() and not got["out"].any()
+    assert done[((3, 4), 7)].name == "3_4_1_0.npz"
+
+
+def test_river_brings_only_land_the_watershed_lacks():
+    from protected_area_watersheds import floodplain
+
+    n = 60
+    south = np.full(n * n, 2, np.uint8)  # everything flows south
+    grid = dict(_flat_grid(n), d8=south, route=south, sea=np.zeros(n * n, np.uint8), water=None)
+    line = shapely.LineString([(980, 1200), (980, 1000)])
+    work = {}
+    total, new, tidal = floodplain.new_land(line, shapely.box(0, 0, 1, 1), grid, work)
+    assert not tidal and total == new == 40 * 0.0025  # one column of cells, from the top down to y = 1,000
+    total, new, _ = floodplain.new_land(line, shapely.box(900, 2000, 1000, 3000), grid, work)
+    assert total == 0.1 and abs(new - 0.05) < 1e-9
+
+
+def test_large_boxes_are_split_without_gaps():
+    from protected_area_watersheds.floodplain import _split
+
+    assert _split((0, 0, 4000, 5000)) == [(0, 0, 4000, 5000)]
+    got = _split((10, 20, 12010, 5021))
+    assert len(got) == 6 and shapely.union_all(shapely.box(*np.array(got).T)).equals(shapely.box(10, 20, 12010, 5021))

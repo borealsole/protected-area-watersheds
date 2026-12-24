@@ -36,11 +36,12 @@ jobs:
       - name: Install package
         run: pip install -e .
 
-      # Site boundaries are re-downloaded from environment.data.gov.uk only when the outputs change.
+      # Site boundaries are re-downloaded from Natural England, Natural Resources Wales and
+      # NatureScot only when the outputs change.
       - uses: actions/cache@v4
         with:
           path: work/raw/sites
-          key: sites-${{ hashFiles('outputs/*.parquet') }}
+          key: sites-${{ hashFiles('outputs/**/*.parquet') }}
 
       - name: Build site
         run: web/build_site.sh _site work

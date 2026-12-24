@@ -583,3 +583,69 @@ prototypes did not anticipate:
 
 If the river rule should be different (for example counting a channel within 25 m of the
 site edge), only the affected sites' own tiles and one redraw pass need rerunning.
+
+## Wales and Scotland's own sites
+
+The full run above covered sites in England. The Welsh and Scottish sites (1,213 and 1,890)
+were then run as separate regions, through steps 1–8 at 50 m and one full exact labelling
+at 1 m, a rebase and a few catch-up passes, with every correction above applied.
+
+* **Coverage.** Wales has near-complete LIDAR: 1,211 of 1,213 watersheds have 1 m
+  boundaries, none fell back because of seams, and about 1% of the boundary length follows
+  50 m cells. Scotland's open LIDAR covers much less: 1,224 of 1,890 watersheds have 1 m
+  boundaries somewhere, 654 lie outside the survey and 12 fell back because of seams.
+  About 75% of the Scottish boundary length still follows 50 m cells.
+* **Rivers passing under a site.** The first Welsh layers gave the Montgomery Canal 968 km²,
+  because the canal crosses the Vyrnwy and the Rhiw on aqueducts and several streams pass
+  beneath it in culverts. The first remedy tried, leaving out any river that crossed a site
+  along mapped structures, went too far, as it counted road bridges over rivers inside
+  meadows and wetlands. The rule kept separates canal sites (at least 60% of the stretch at
+  an aqueduct or culvert) from all others (at least 80%, and 50 m, along OpenStreetMap
+  culverts) and ignores road bridges. The canal now has 59 km². Applied to England it
+  changed 16 of 4,549 watersheds, nearly all canals, and each area over 1 km² that was
+  removed meets its site at a mapped aqueduct or culvert.
+* **Stranded blocks.** Twelve Scottish riverside sites came out with areas between that of
+  their local slopes and that of the river's basin. Comparing each with the OS Open Rivers
+  channels inside the site showed that most were right: Tweedwood – Gateheugh SSSI holds
+  the Leader Water (278 km²) but not the Tweed (2,064 km²), and North Esk and West Water
+  Palaeochannels SSSI holds the West Water (128 km²) but not the North Esk. Others held
+  blocks of the river's basin with no path to the site. A re-traced 50 m base starts from
+  every cell the 1 m answer assigns to the site, so a block beyond a survey gap, which
+  answers from that base, kept itself alive. The blocks are now found on the 50 m flow grid
+  and removed (24 blocks in 18 watersheds, 1,051 km²; and 77 km² from Carn Gafallt SSSI in
+  Wales). In every case found, in all three countries, the river leaving the block passes
+  outside the site.
+* **The same fault in England.** 35 English watersheds hold such blocks, 14 of them mostly
+  block (Portholme, Grimley Brick Pits, Walthamstow Marshes, Rye Meads, Geldeston Meadows,
+  Thatcham Reed Beds and Kennet Valley Alderwoods among them). Many are floodplain meadows
+  and wetlands beside a large river, where a strict reading of the river rule leaves only
+  local slopes although the river can flood the site. They were first left
+  as they are, then settled by the rule below.
+* **Rivers beside floodplain sites.** Asking only whether a river runs inside the polygon also
+  left out rivers that never had a block: Offham Marshes SSSI had 2.1 km² beside the 427 km²
+  Ouse. The flood maps show which sites a river floods (README, step 11). Lessons from testing
+  the rule on the three countries:
+  * Merged river and sea flood zones connect coastal levels to small rivers at their edge
+    (the Gwent Levels). River flooding only is used.
+  * A lake always lies in its own flood zone, so levels decide: Cam Loch stands 5 m above
+    the river it drains to and is left out.
+  * Side arms carry no flow on the 50 m grid. Rye Meads SSSI lies beside an arm of the Lea with
+    0.5 km² of its own, fed by the river's 640 km².
+  * The 50 m grid's own flow can mislead. Some river lines cross the cells of a larger river
+    near a confluence, so those cells are left out of the trace (Crowle Borrow Pits SSSI fell
+    from 1,288 to 347 km²). The grid also sends the Welland down fen drains beside Baston and
+    Thurlby Fens SSSI, which is left out for that reason.
+  * A river can have two channels: at Wilbraham Fens SSSI the Little Wilbraham River and New Cut
+    run 20 m apart. The 50 m grid put the water in one and the 1 m terrain in the other, so the
+    first run missed the whole river. Comparing each new English watershed with the mapped
+    rivers upstream of its site found it. Of the 130 sites with mapped rivers upstream, 128 now
+    hold at least 90% of their length. The others are Ford Green Reedbed SSSI, whose brook is
+    mapped flowing backwards, and Catcott Edington and Chilton Moors SSSI, which keeps its 50 m
+    boundary.
+  * Of the 36 watersheds with stranded blocks, 17 are connected to a river and 19 lost the block
+    (for example Piddles Wood, which is 2% flooded, and Guy's Cliffe, a rock exposure with no
+    wetland). Three of the connected ones (Westhay Heath, Wilbraham Fens and Old Pulford Brook
+    Meadows) lost their block too, as it drains to a different river.
+  * Away from a site, 1 m flow paths do not depend on it, so windows labelled for other sites are
+    reused where every path leaves the window: in England 1,868 windows were joined that way
+    and 440 labelled.

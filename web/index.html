@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Protected area watersheds – England</title>
-  <meta name="description" content="Interactive map of modelled watersheds for every SPA, SAC, Ramsar site and SSSI in England.">
+  <title>Protected area watersheds – England, Wales and Scotland</title>
+  <meta name="description" content="Interactive map of modelled watersheds for every SPA, SAC, Ramsar site and SSSI in England, Wales and Scotland.">
   <link rel="stylesheet" href="vendor/maplibre-gl.css">
   <link rel="stylesheet" href="style.css">
 </head>
@@ -13,10 +13,11 @@
     <aside class="panel" aria-label="Controls and details">
       <header class="panel-head">
         <h1>Protected area watersheds</h1>
-        <p class="sub">Land draining into every protected site in England, modelled from OS Terrain&nbsp;50 and 1&nbsp;m LIDAR.</p>
+        <p class="sub">Land draining into every protected site in England, Wales and Scotland, modelled from OS Terrain&nbsp;50 and 1&nbsp;m LIDAR.</p>
       </header>
 
       <section class="block">
+        <div class="tabs countries" role="group" aria-label="Country shown on the map" id="countries"></div>
         <div class="tabs" role="group" aria-label="Designation shown on the map" id="tabs"></div>
         <label class="toggle">
           <input type="checkbox" id="show-all">
@@ -44,7 +45,8 @@
       <footer class="panel-foot">
         <details class="downloads">
           <summary>Download the data</summary>
-          <p>One file per designation, British National Grid (EPSG:27700). Choose
+          <p>One file per designation and country, as each country's agency publishes its sites
+          (sites crossing the border appear in each country's file), British National Grid (EPSG:27700). Choose
           <strong>GeoParquet</strong> (smaller; QGIS&nbsp;3.30+, GDAL, Python, R) or
           <strong>GeoPackage</strong> (opens in any GIS, including ArcGIS and older QGIS).</p>
           <table class="dl-table">
@@ -58,15 +60,20 @@
         </details>
         <details>
           <summary>About and licence</summary>
-          <p>Each watershed is the land that drains by overland flow (D8 on the 50&nbsp;m OS Terrain&nbsp;50
+          <p>Sites are Natural England's in England, Natural Resources Wales' in Wales and NatureScot's
+          in Scotland. Each watershed is the land that drains by overland flow (D8 on the 50&nbsp;m OS Terrain&nbsp;50
           DTM, with OS Open Rivers burned in) into <em>any part</em> of the site polygon, joined with the
           site itself. Its boundaries are then redrawn at 1&nbsp;m from the Environment Agency's LIDAR
           Composite DTM (gaps filled from the EA National LIDAR Programme and survey DTMs), the Welsh
           Government LiDAR DTM in Wales and the Scottish Public Sector LiDAR DTM in Scotland, with culverts
-          and bridges from OpenStreetMap and EA River Obstacles opened, wherever 1&nbsp;m data exist.
+          and bridges from OpenStreetMap, EA River Obstacles and SEPA's obstacles to fish passage opened, wherever 1&nbsp;m data exist.
+          Open LIDAR covers nearly all of England and Wales but only part of Scotland, where about three-quarters
+          of the boundary length still follows 50&nbsp;m cells and looks stepped.
           Where a mapped stream crosses a road or railway with no culvert or bridge mapped, a culvert is
           assumed. In dense urban street areas, a block cut off from a watershed it is nearly surrounded by
           is added to it. It is a model: it ignores groundwater, sewers, pumped drainage and transfers.
+          A river also counts as reaching a floodplain meadow, marsh or other wetland beside it if the national
+          flood maps show it flooding at least half of the site; those maps ignore flood defences.
           In estuaries and the sea, river water is followed along the shortest route out to sea: down
           the estuary, out through its mouth and 5&nbsp;km beyond the coastal zone. A tidal, coastal or
           marine site receives a river when that route passes through or within 1&nbsp;km of water the
@@ -80,15 +87,21 @@
             Contains Environment Agency information © Environment Agency and/or database right 2026.
             Contains Natural Resources Wales information © Natural Resources Wales and Database Right. All rights Reserved.
             Contains Ordnance Survey Data. Ordnance Survey Licence number AC0000849444. Crown Copyright and Database Right.
+            Contains NatureScot information licensed under the Open Government Licence v3.0.
+            Contains SEPA data © Scottish Environment Protection Agency and database right 2026. All rights reserved.
             Contains Environment Agency information © Environment Agency and/or database right 2022 (LIDAR Composite DTM).
             Contains Environment Agency information © Environment Agency and/or database right (National LIDAR Programme and LIDAR survey DTMs).
             Welsh Government LiDAR 2020–2023 © Welsh Government, licensed under the Open Government Licence v3.0.
             Scottish Public Sector LiDAR © Scottish Government and its partners, licensed under the Open Government Licence v3.0.
             River Obstacles © Environment Agency copyright and/or database right 2021.
+            Flood Zones © Environment Agency copyright and/or database right.
+            Priority Habitats Inventory © Natural England copyright. Contains Ordnance Survey data © Crown copyright and database right 2026.
+            River flood map © Scottish Environment Protection Agency. Habitat Map of Scotland © NatureScot.
+            Obstacles to fish passage: © Scottish Environment Protection Agency and database right (OGL).
             © OpenStreetMap contributors. © Overture Maps Foundation.
             Contains information from OpenStreetMap, which is made available here under the Open Database Licence (ODbL).
             The watersheds are a modelled product, not an official boundary; no endorsement by Natural England,
-            Ordnance Survey, the Environment Agency or OpenStreetMap is implied. Basemap © OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors.</p>
+            Natural Resources Wales, NatureScot, SEPA, Ordnance Survey, the Environment Agency or OpenStreetMap is implied. Basemap © OpenFreeMap, © OpenMapTiles, data © OpenStreetMap contributors.</p>
         </details>
       </footer>
     </aside>

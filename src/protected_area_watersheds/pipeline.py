@@ -22,12 +22,16 @@ from . import estuaries as est
 from . import plume as seaward
 from .dem import Grid, build_mosaic, burn_streams, river_mask
 from .hydrology import NODATA, condition_and_route, flow_accumulation, open_sea_mask
+from .regions import REGIONS, write_region
 from .sites import load_sites
 from .sources import (
+    NATURESCOT_ATTRIBUTION,
     NE_ATTRIBUTION,
+    NRW_ATTRIBUTION,
     OGL,
     OPEN_RIVERS,
     OS_ATTRIBUTION,
+    REGION_SITE_DATASETS,
     SITE_DATASETS,
     TERRAIN50,
     download_os_product,
@@ -42,14 +46,20 @@ log = logging.getLogger(__name__)
 SEA_MIN_CELLS = 100
 
 
+SITE_ATTRIBUTION = {"england": NE_ATTRIBUTION, "wales": NRW_ATTRIBUTION, "scotland": NATURESCOT_ATTRIBUTION}
+
+
 @dataclass
 class Config:
     workdir: Path
     outdir: Path
     designations: list[str] = field(default_factory=lambda: list(SITE_DATASETS))
-    # Domain: all of England plus every Welsh and Scottish catchment that
-    # drains into England (the Tweed basin ends near northing 670 km).
-    bounds: tuple[float, float, float, float] = (0.0, 0.0, 700_000.0, 700_000.0)
+    # Domain (BNG m); None takes the region's extent (see regions.py): for England,
+    # all of England plus every Welsh and Scottish catchment that drains into England
+    # (the Tweed basin ends near northing 670 km), E 0-700 km and N 0-700 km.
+    bounds: tuple[float, float, float, float] | None = None
+    # england, wales or scotland: whose protected sites (and, for Scotland, SEPA's water bodies)
+    region: str = "england"
     burn_rivers: bool = True
     burn_depth: float = 10.0
     simplify: float = 0.0
@@ -64,6 +74,8 @@ class Config:
 
 def flow_directions(cfg: Config) -> tuple[dict[str, Path], Grid]:
     """Build (or reuse) the D8 flow-direction, accumulation and open-sea grids."""
+    if cfg.bounds is None:
+        cfg.bounds = tuple(float(v) for v in REGIONS[cfg.region].bounds)
     grid = Grid(*cfg.bounds)
     raw = cfg.workdir / "raw"
     terrain = download_os_product(TERRAIN50, raw)
@@ -118,16 +130,21 @@ def _write_geoparquet(gdf: gpd.GeoDataFrame, path: Path, meta: dict) -> None:
 
 
 def water_bodies(est_files: dict, m_files: dict) -> gpd.GeoDataFrame:
-    """Estuaries (WFD transitional) then coastal water bodies: wb_id, name, kind, geometry."""
+    """Estuaries (WFD transitional) then coastal water bodies: wb_id, name, kind, geometry
+    (and ``clip_m`` where a layer is used only near land)."""
     e = est.load_estuaries(est_files).assign(kind="estuary")
-    c = marine.load_coastal_waters(est_files["ea"], est.EA_TRAC_FILE, m_files["nrw_coastal"])
+    c = marine.load_coastal_waters(est_files["ea"], est.EA_TRAC_FILE, m_files.get("nrw_coastal"),
+                                   m_files.get("sepa_coastal"))
     return gpd.GeoDataFrame(pd.concat([e, c.assign(kind="coastal")], ignore_index=True), crs=27700)
 
 
 def seaward_routing(cfg: Config, grids: dict, grid: Grid, wbs: gpd.GeoDataFrame) -> dict:
     """Build (or reuse) the combined land/water routing grid of the plume rule."""
+    clip = (wbs["clip_m"].to_numpy(dtype=float) if "clip_m" in wbs
+            else np.full(len(wbs), np.nan))
     key = json.dumps([str(grids["d8"]), list(wbs.wb_id), [round(g.area) for g in wbs.geometry],
-                      cfg.plume_m, seaward.NEAR_M])
+                      cfg.plume_m, seaward.NEAR_M]
+                     + ([[None if np.isnan(c) else c for c in clip]] if np.isfinite(clip).any() else []))
     tag = hashlib.sha1(key.encode()).hexdigest()[:10]
     paths = {name: cfg.workdir / f"{name}_{tag}.npy" for name in ("route", "water", "wb", "wet")}
     if all(p.exists() for p in paths.values()):
@@ -138,13 +155,23 @@ def seaward_routing(cfg: Config, grids: dict, grid: Grid, wbs: gpd.GeoDataFrame)
     wb = features.rasterize([(g, i + 1) for i, g in enumerate(wbs.geometry)],
                             out_shape=grid.shape, transform=grid.transform, dtype="int16",
                             all_touched=True).reshape(-1)
-    np.save(paths["wb"], wb)
     # A site covers water where a cell's centre is in a water body or the sea (the
     # touched cells above only keep the routing connected).
-    wet = features.rasterize([(g, 1) for g in wbs.geometry], out_shape=grid.shape,
-                             transform=grid.transform, dtype="uint8").reshape(-1)
+    wet = features.rasterize([(g, i + 1) for i, g in enumerate(wbs.geometry)], out_shape=grid.shape,
+                             transform=grid.transform, dtype="int16").reshape(-1)
     dirs = np.load(grids["d8"]).reshape(-1)
     sea = np.load(grids["sea"], mmap_mode="r").reshape(-1)
+    if np.isfinite(clip).any():
+        # water bodies used only near land (SEPA's reach 3 nautical miles out)
+        dist = seaward.chamfer_distance(((dirs != NODATA) & (np.asarray(sea) == 0)), *grid.shape)
+        far = dist > 5 * np.nanmax(clip) / grid.cellsize
+        del dist
+        ids = np.flatnonzero(np.isfinite(clip)) + 1
+        for a in (wb, wet):
+            a[far & np.isin(a, ids)] = 0
+        del far
+    np.save(paths["wb"], wb)
+    wet = (wet > 0).astype(np.uint8)
     water, d = seaward.seaward_grid(dirs, np.asarray(sea), (wb > 0).astype(np.uint8), *grid.shape,
                                   grid.cellsize, cfg.plume_m)
     del wb
@@ -179,17 +206,23 @@ def run(cfg: Config) -> dict[str, Path]:
     cfg.workdir.mkdir(parents=True, exist_ok=True)
     cfg.outdir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
+    region = REGIONS[cfg.region]
+    if cfg.bounds is None:
+        cfg.bounds = tuple(float(v) for v in region.bounds)
+    if cfg.region != "england" or (cfg.workdir / "region.json").exists():
+        write_region(cfg.workdir, cfg.region)
+    datasets = REGION_SITE_DATASETS[cfg.region]
 
-    site_files = {k: download_sites(SITE_DATASETS[k], cfg.workdir / "raw" / "sites")
+    site_files = {k: download_sites(datasets[k], cfg.workdir / "raw" / "sites")
                   for k in cfg.designations}
     retrieved = {k: json.loads(p.read_text())["retrieved"] for k, p in site_files.items()}
-    sites = {k: load_sites(p, SITE_DATASETS[k]) for k, p in site_files.items()}
+    sites = {k: load_sites(p, datasets[k]) for k, p in site_files.items()}
 
     grids, grid = flow_directions(cfg)
     wbs = None
     if cfg.plume:
-        est_files = est.download_estuaries(cfg.workdir / "raw" / "estuaries")
-        m_files = marine.download_marine(cfg.workdir / "raw" / "marine")
+        est_files = est.download_estuaries(cfg.workdir / "raw" / "estuaries", cfg.region)
+        m_files = marine.download_marine(cfg.workdir / "raw" / "marine", cfg.region)
         wbs = water_bodies(est_files, m_files)
         log.info("%d estuaries and %d coastal water bodies", int((wbs.kind == "estuary").sum()),
                  int((wbs.kind == "coastal").sum()))
@@ -214,8 +247,11 @@ def run(cfg: Config) -> dict[str, Path]:
 
     year = time.strftime("%Y")
     outputs = {}
+    url_col = "ne_url" if cfg.region == "england" else "site_url"
+    water_attr = ((*est.SCOTLAND_ATTRIBUTIONS, *marine.SCOTLAND_ATTRIBUTIONS) if cfg.region == "scotland"
+                  else est.ATTRIBUTIONS)
     for k, rows in results.items():
-        ds = SITE_DATASETS[k]
+        ds = datasets[k]
         site_geom = dict(zip(sites[k].site_code, sites[k].geometry))
         site_url = dict(zip(sites[k].site_code, sites[k].ne_url))
         geoms = shapely.from_wkb([r["wkb"] for r in rows])
@@ -224,7 +260,7 @@ def run(cfg: Config) -> dict[str, Path]:
                 "designation": ds.designation,
                 "site_code": [r["site_code"] for r in rows],
                 "site_name": [r["site_name"] for r in rows],
-                "ne_url": [site_url[r["site_code"]] for r in rows],
+                url_col: [site_url[r["site_code"]] for r in rows],
                 "site_area_ha": [round(site_geom[r["site_code"]].area / 1e4, 2) for r in rows],
                 "site_cells": [r["site_cells"] for r in rows],
                 "clipped_cells": [r["clipped_cells"] for r in rows],
@@ -240,16 +276,16 @@ def run(cfg: Config) -> dict[str, Path]:
             crs=27700,
         ).sort_values("site_code").reset_index(drop=True)
         meta = {
-            "title": f"Watersheds of {ds.plural} in England",
+            "title": f"Watersheds of {ds.plural} in {region.name}",
             "description": (
                 "Land area draining (by D8 overland flow on OS Terrain 50, then seaward through "
                 "estuaries and near-shore water) into any part "
                 f"of each {ds.designation} polygon, unioned with the site polygon itself."
             ),
             "licence": OGL,
-            "attribution": " ".join(a.format(year=year) for a in (
-                NE_ATTRIBUTION, OS_ATTRIBUTION,
-                *(est.ATTRIBUTIONS if wbs is not None else ()))),
+            "attribution": " ".join(dict.fromkeys(a.format(year=year) for a in (
+                SITE_ATTRIBUTION[cfg.region], OS_ATTRIBUTION,
+                *(water_attr if wbs is not None else ())))),
             "source_sites": f"{ds.landing_page} (retrieved {retrieved[k]})",
             "source_dem": "OS Terrain 50 (ASCII grid), https://www.ordnancesurvey.co.uk/products/os-terrain-50",
             "source_rivers": (
@@ -261,7 +297,7 @@ def run(cfg: Config) -> dict[str, Path]:
                 if wbs is not None else "not used"),
             "processing": json.dumps(
                 {"package": f"protected-area-watersheds {__version__}",
-                 "cellsize_m": grid.cellsize, "bounds": cfg.bounds,
+                 "region": cfg.region, "cellsize_m": grid.cellsize, "bounds": cfg.bounds,
                  "burn_rivers": cfg.burn_rivers, "burn_depth_m": cfg.burn_depth,
                  "plume": cfg.plume, "plume_m": cfg.plume_m, "reach_m": cfg.reach_m,
                  "near_m": seaward.NEAR_M,

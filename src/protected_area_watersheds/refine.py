@@ -79,15 +79,58 @@ log = logging.getLogger(__name__)
 TILE = 5000  # m, DTM tile
 MARGIN = 500  # m, read around each tile
 CELL = 50  # m, coarse grid
-GRID_N = 14000  # coarse rows/cols (700 km)
+# The coarse (50 m) grid of the run: its top edge (northing, m), rows and columns (from
+# easting 0).  England's is 700 x 700 km; set_grid() reads the run's region (regions.py).
+GRID_TOP = 700_000
+GRID_R = 14000
+GRID_C = 14000
+GRID_TOPC = GRID_TOP // 50  # row offset: coarse row of a northing y is GRID_TOPC - y // CELL
 BAND_M = 100  # m, band around 50 m label changes
 SEA_LEVEL = 4.0  # m OD: 50 m sea cells at or below this are sea at 1 m
 BURN_DEPTH = 5.0  # m, OS Open Rivers
 RIVER_TEST_CELLS = 8  # 400 m: how far along a river the edge-river test looks
+UNDER_M = 15.0  # m: reach of a mapped culvert or aqueduct around its line or point
+UNDER_FRAC = 0.8  # share of a river stretch crossing a site that structures must cover
+CANAL_FRAC = 0.6  # the same for canal sites, which rivers often pass under at an angle
+CANAL_M = 25.0  # m: reach of an OSM canal's centreline when testing for a canal site
+CANAL_SHARE = 0.5  # share of a site's area that must lie along a canal for a canal site
+PIPED_MIN_M = 50.0  # m: shortest piped stretch that passes under a site other than a canal
+PIPED_MAX_M = 1000.0  # m: longer OSM culverts are transfer tunnels or mis-tagged rivers
 EDGE_RIVER_M = 10.0  # m: river cells this close to a site's edge do not seed it
 LAYERS = ("spa", "sac", "ramsar", "sssi")
 WIN = (TILE + 2 * MARGIN) // CELL  # 120 coarse cells
 F = CELL  # 1 m cells per coarse cell
+
+
+def set_grid(workdir: Path) -> None:
+    """Use the coarse grid of the run in ``workdir`` (its region's extent)."""
+    from .regions import region_of
+
+    global GRID_TOP, GRID_R, GRID_C, GRID_TOPC
+    x0, y0, x1, y1 = region_of(Path(workdir)).bounds
+    if x0 != 0:
+        raise ValueError("the coarse grid must start at easting 0")
+    GRID_TOP, GRID_R, GRID_C = int(y1), int((y1 - y0) // CELL), int(x1 // CELL)
+    GRID_TOPC = GRID_TOP // CELL
+
+
+def _gridded(fn):
+    """Decorator: set the coarse grid from the work directory (first argument) first."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(workdir, *a, **kw):
+        set_grid(workdir)
+        return fn(workdir, *a, **kw)
+
+    return wrapper
+
+
+def _grid():
+    """The coarse grid as a :class:`.dem.Grid`."""
+    from .dem import Grid
+
+    return Grid(0.0, float(GRID_TOP - GRID_R * CELL), float(GRID_C * CELL), float(GRID_TOP), CELL)
 
 
 # --- tiles -----------------------------------------------------------------
@@ -111,6 +154,10 @@ def tile_origin(tile_id: str) -> tuple[int, int]:
 
 def tile_key(x: int, y: int) -> tuple[int, int]:
     return x // TILE, y // TILE
+
+
+# 50 km squares from this northing hold no EA tiles (England ends near 660 km)
+EA_NORTH_LIMIT = 700_000
 
 
 class TileNotReady(Exception):
@@ -157,6 +204,8 @@ class Downloads:
         t = Transformer.from_crs(27700, 4326, always_xy=True)
         out = {}
         for x0, y0 in squares:
+            if y0 >= EA_NORTH_LIMIT:
+                continue  # the EA services cover England only
             cache = self.dir / f"search_{x0}_{y0}.json"
             if not cache.exists():
                 x1, y1 = x0 + 50000, y0 + 50000
@@ -229,6 +278,7 @@ class Downloads:
                     continue
                 tmp = f.with_suffix(".part")
                 tmp.write_bytes(r.content)
+                _to_1m(tmp)
                 tmp.rename(f)
             cov |= _coverage50(f, key)
             used.append(name)
@@ -240,6 +290,40 @@ class Downloads:
                 x.unlink()
         part.rename(d)
         return d
+
+
+def _to_1m(path: Path) -> None:
+    """Store a source GeoTIFF finer than 1 m at 1 m, in place, averaged as :func:`_read_into`
+    reads it (a 5 km tile of 50 cm Scottish rasters is about 400 MB; at 1 m it is a tenth),
+    so the cache holds the rows of tiles a run needs.  Other files are left as they are."""
+    from rasterio.enums import Resampling
+
+    try:
+        src = rasterio.open(path)
+    except rasterio.errors.RasterioError:
+        return
+    with src:
+        b = src.bounds
+        if src.res[0] >= 1 or src.res[1] >= 1 or src.crs is None:
+            return
+        x0, y0 = int(np.ceil(b.left)), int(np.ceil(b.bottom))
+        x1, y1 = int(np.floor(b.right)), int(np.floor(b.top))
+        if x0 >= x1 or y0 >= y1:
+            return
+        w = rasterio.windows.from_bounds(x0, y0, x1, y1, src.transform)
+        try:
+            a = src.read(1, window=w, masked=True, out_shape=(y1 - y0, x1 - x0),
+                         resampling=Resampling.average).astype(np.float32).filled(np.nan)
+        except rasterio.errors.RasterioError:
+            return
+        crs = src.crs
+    prof = dict(driver="GTiff", width=x1 - x0, height=y1 - y0, count=1, dtype="float32", crs=crs,
+                transform=from_origin(x0, y1, 1, 1), nodata=np.nan, compress="deflate",
+                predictor=3, tiled=True, blockxsize=256, blockysize=256)
+    tmp = path.with_name(path.name + ".1m")
+    with rasterio.open(tmp, "w", **prof) as dst:
+        dst.write(a, 1)
+    tmp.replace(path)
 
 
 def _rasters(p: Path) -> list[str]:
@@ -314,9 +398,9 @@ def read_dtm(zips: list[Path], bbox) -> np.ndarray:
 
 def _water50(workdir: Path) -> np.ndarray | None:
     """The 50 m water grid of the freshwater-route rule (estuaries, coastal waters, sea),
-    as a (GRID_N, GRID_N) memory map, or None for runs without it."""
+    as a (GRID_R, GRID_C) memory map, or None for runs without it."""
     water = sorted(workdir.glob("water_*.npy"), key=lambda p: p.stat().st_mtime)
-    return np.load(water[-1], mmap_mode="r").reshape(GRID_N, GRID_N) if water else None
+    return np.load(water[-1], mmap_mode="r").reshape(GRID_R, GRID_C) if water else None
 
 
 def _coarse(workdir: Path):
@@ -334,7 +418,9 @@ def _tile_land(workdir: Path, key) -> np.ndarray:
         _LAND["d8"], _LAND["sea"] = _coarse(Path(workdir))
     tx, ty = key
     n = TILE // CELL
-    r0, c0 = GRID_N - (ty + 1) * n, tx * n
+    r0, c0 = GRID_TOPC - (ty + 1) * n, tx * n
+    if r0 < 0 or c0 < 0 or r0 + n > GRID_R or c0 + n > GRID_C:
+        return np.zeros((n, n), bool)
     return (np.asarray(_LAND["d8"][r0:r0 + n, c0:c0 + n]) < 8) & (np.asarray(_LAND["sea"][r0:r0 + n, c0:c0 + n]) == 0)
 
 
@@ -355,6 +441,15 @@ def base_layer(workdir: Path, b50: Path) -> gpd.GeoDataFrame:
     return pub
 
 
+def _wet(pub) -> np.ndarray:
+    """Sites whose 50 m watershed reaches them across tidal water or sea: ``via_sea``, or
+    a route through an estuary or coastal water.  Their bases are never re-traced: the
+    50 m trace cannot follow those routes, so it would drop every river that reaches the
+    site through an estuary (the Wye and Usk for the Bristol Channel Approaches)."""
+    return (pub.via_sea.fillna(False).values.astype(bool)
+            | (pub.estuaries.fillna("") != "").values | (pub.coastal_waters.fillna("") != "").values)
+
+
 def base50_dir(workdir: Path, outdir: Path) -> Path:
     """A copy of the 50 m layers, kept as the fixed input of the refinement."""
     d = Path(workdir) / "refine" / "base50"
@@ -370,10 +465,12 @@ def base50_dir(workdir: Path, outdir: Path) -> Path:
     return d
 
 
+@_gridded
 def prepare(workdir: Path, outdir: Path, dl: Downloads) -> Path:
     """Find the windows to refine and the 50 m membership in each."""
+    from .regions import region_of
     from .sites import load_sites
-    from .sources import SITE_DATASETS
+    from .sources import REGION_SITE_DATASETS
 
     rdir = workdir / "refine"
     rdir.mkdir(exist_ok=True)
@@ -386,8 +483,9 @@ def prepare(workdir: Path, outdir: Path, dl: Downloads) -> Path:
     land = (np.asarray(d8) < 8) & (np.asarray(sea) == 0)
     # site polygons, in the same row order as the published layers
     polys = []
+    datasets = REGION_SITE_DATASETS[region_of(workdir).key]
     for k in LAYERS:
-        s = load_sites(workdir / "raw" / "sites" / f"{k}.geojson", SITE_DATASETS[k])
+        s = load_sites(workdir / "raw" / "sites" / f"{k}.geojson", datasets[k])
         g = dict(zip(s.site_code, s.geometry))
         polys += [g[c] for c in pub.site_code[pub.layer == k]]
     sites = gpd.GeoDataFrame(pub[["layer", "site_code", "site_name"]].copy(),
@@ -401,15 +499,17 @@ def prepare(workdir: Path, outdir: Path, dl: Downloads) -> Path:
         ty0, ty1 = int((y0 - MARGIN) // TILE), int((y1 + MARGIN) // TILE)
         # coarse region covering all those windows
         gx0 = max(tx0 * TILE - MARGIN, 0) // CELL
-        gx1 = min((tx1 + 1) * TILE + MARGIN, GRID_N * CELL) // CELL
-        gy0 = max(ty0 * TILE - MARGIN, 0) // CELL
-        gy1 = min((ty1 + 1) * TILE + MARGIN, GRID_N * CELL) // CELL
+        gx1 = min((tx1 + 1) * TILE + MARGIN, GRID_C * CELL) // CELL
+        gy0 = max(ty0 * TILE - MARGIN, GRID_TOP - GRID_R * CELL) // CELL
+        gy1 = min((ty1 + 1) * TILE + MARGIN, GRID_TOP) // CELL
+        if gx0 >= gx1 or gy0 >= gy1:
+            continue
         m = features.rasterize([(geom, 1)], out_shape=(gy1 - gy0, gx1 - gx0),
                                transform=from_origin(gx0 * CELL, gy1 * CELL, CELL, CELL),
                                dtype=np.uint8).astype(bool)
-        lm = land[GRID_N - gy1:GRID_N - gy0, gx0:gx1]
-        for ty in range(max(ty0, 0), min(ty1, GRID_N * CELL // TILE - 1) + 1):
-            for tx in range(max(tx0, 0), min(tx1, GRID_N * CELL // TILE - 1) + 1):
+        lm = land[GRID_TOPC - gy1:GRID_TOPC - gy0, gx0:gx1]
+        for ty in range(max(ty0, (GRID_TOP - GRID_R * CELL) // TILE), min(ty1, GRID_TOP // TILE - 1) + 1):
+            for tx in range(max(tx0, 0), min(tx1, GRID_C * CELL // TILE - 1) + 1):
                 wx0 = (tx * TILE - MARGIN) // CELL
                 wy1 = (ty * TILE + TILE + MARGIN) // CELL
                 sub = np.zeros((WIN, WIN), bool)
@@ -479,6 +579,7 @@ _W: dict = {}
 
 def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | None = None):
     wd = Path(workdir)
+    set_grid(wd)
     rdir = wd / "refine"
     with open(rdir / "windows.pkl", "rb") as f:
         _W["prep"] = pickle.load(f)
@@ -504,7 +605,51 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
     cx = sorted(rdir.glob("crossing_culverts_*.parquet"))
     _W["cross"] = (gpd.GeoSeries(pd.concat([gpd.read_parquet(f).geometry for f in cx], ignore_index=True), crs=27700)
                    if cx else gpd.GeoSeries([], crs=27700))
+    cn = [gpd.read_parquet(f) for f in sorted(rdir.glob("osm_canals_*.parquet"))]
+    cn = gpd.GeoDataFrame(pd.concat(cn, ignore_index=True), crs=27700) if cn else None
+    none = gpd.GeoSeries([], crs=27700)
+    _W["aqueduct"] = none if cn is None else cn.geometry[cn.bridge.notna()].reset_index(drop=True)
+    _W["canal_site"] = _canal_sites(_W["sites"].geometry,
+                                    none if cn is None else cn.geometry[cn.waterway == "canal"])
+    _W["piped"] = _W["osm"][_W["osm"].length <= PIPED_MAX_M].reset_index(drop=True)
+    _W["flood"] = _floodplain_rivers(rdir)
     _W["rdir"] = rdir
+
+
+def _floodplain_rivers(rdir: Path) -> dict:
+    """``{site: river stretches beside it that flood it}`` (see :mod:`.floodplain`)."""
+    f = Path(rdir) / "floodplain_rivers.parquet"
+    if not f.exists():
+        return {}
+    d = gpd.read_parquet(f)
+    return {int(i): g.geometry.values for i, g in d.groupby("site")}
+
+
+def _canal_sites(sites: gpd.GeoSeries, canals: gpd.GeoSeries) -> np.ndarray:
+    """Sites that are a canal: at least ``CANAL_SHARE`` of their area lies within
+    ``CANAL_M`` of an OSM canal's centreline."""
+    out = np.zeros(len(sites), bool)
+    if not len(canals):
+        return out
+    reach = shapely.buffer(np.asarray(canals.values), CANAL_M)
+    ci, si = sites.sindex.query(reach, predicate="intersects")
+    for i in np.unique(si):
+        g, r = sites.values[i], shapely.union_all(reach[ci[si == i]])
+        out[i] = shapely.clip_by_rect(g, *r.bounds).intersection(r).area >= CANAL_SHARE * g.area
+    return out
+
+
+def _under_rasters(bbox) -> tuple[np.ndarray, np.ndarray]:
+    """1 m cells of a window where a mapped river passes under a site: for canal sites,
+    within ``UNDER_M`` of an OSM aqueduct, an OSM culvert or a River Obstacles / SEPA
+    culvert; for any other site, within ``UNDER_M`` to either side of an OSM culvert (not
+    past its ends).  Bridges over a river do not count: the river still flows through the
+    site there."""
+    box = shapely.box(*bbox).buffer(UNDER_M).bounds
+    near = {k: np.asarray(_in_bbox(_W[k], box), dtype=object) for k in ("aqueduct", "piped", "ro") if len(_W[k])}
+    canal = [g for v in near.values() for g in shapely.buffer(v, UNDER_M)]
+    piped = list(shapely.buffer(near["piped"], UNDER_M, cap_style="flat")) if "piped" in near else []
+    return _raster(canal, bbox), _raster(piped, bbox)
 
 
 def _in_bbox(series: gpd.GeoSeries, bbox):
@@ -554,16 +699,23 @@ def components(mask):
 
 
 def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
-                river50: np.ndarray | None = None) -> np.ndarray:
+                river50: np.ndarray | None = None, under: np.ndarray | None = None,
+                under_min: float = 0.0, under_frac: float = UNDER_FRAC) -> np.ndarray:
     """1 m cells of a site polygon that seed its watershed (flat window indices).
 
-    A mapped river inside the polygon only near its edge (within
-    ``EDGE_RIVER_M``) may just clip the site.  Such a river stretch seeds the
-    site only if the 50 m model agrees that the river drains to the site
-    (``site50``: the site's 50 m membership in the window): at least a quarter
-    of the river's 50 m cells 100-400 m from the stretch must be in the 50 m
-    watershed.  Otherwise its cells are left out, so the river's own catchment
-    is not added.  ``river50`` marks 50 m cells holding river (computed from
+    A mapped river that crosses the polygon (in on one side, out on another) inside
+    mapped structures (``under``, see :func:`_under_rasters`: at least ``under_frac`` of
+    the stretch, and at least ``under_min`` m long) passes under the site without
+    reaching it, as a river under a canal aqueduct does, so its cells, and the site's
+    cells over the structure, never seed the site.  Any other river through a site (a
+    floodplain meadow, a wetland, a lake) seeds it.
+
+    A mapped river inside the polygon only near its edge (within ``EDGE_RIVER_M``) may
+    just clip the site.  Such a stretch seeds the site only if the 50 m model agrees
+    that the river drains to the site (``site50``: the site's 50 m membership in the
+    window): at least a quarter of the river's 50 m cells 100-400 m from the stretch
+    must be in the 50 m watershed.  Otherwise its cells are left out, so the river's own
+    catchment is not added.  ``river50`` marks 50 m cells holding river (computed from
     ``rivers`` if not given).
     """
     x0, y0, x1, y1 = bbox
@@ -585,16 +737,32 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
         if n:
             keep_inner = np.zeros(n + 1, bool)
             keep_inner[np.unique(lab[inner & riv])] = True
+            outside = rivers[ro:ro + m.shape[0], co:co + m.shape[1]] & ~m
             # coarse cells outside the polygon near each edge-only stretch
             poly50 = np.zeros_like(site50)
             pr, pc = np.nonzero(m)
             poly50[(pr + ro) // F, (pc + co) // F] = True
             if river50 is None:
                 river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
+            und = (under[ro:ro + m.shape[0], co:co + m.shape[1]] if under is not None else None)
+            # the cells of each stretch, in one pass over the window
+            allr, allc = np.nonzero(lab)
+            order = np.argsort(lab[allr, allc], kind="stable")
+            ends = np.cumsum(np.bincount(lab[allr, allc], minlength=n + 1))
             for k in range(1, n + 1):
+                sel = order[ends[k - 1]:ends[k]]
+                rr, cc = allr[sel], allc[sel]
+                if (und is not None and und[rr, cc].mean() >= under_frac
+                        and np.hypot(np.ptp(rr) + 1, np.ptp(cc) + 1) >= under_min):
+                    d = int(UNDER_M)
+                    w = (slice(max(rr.min() - d, 0), rr.max() + d + 1),
+                         slice(max(cc.min() - d, 0), cc.max() + d + 1))
+                    comp = lab[w] == k
+                    if _crosses(comp, outside[w]):
+                        m[w] &= ~(dilate(comp, d) & (und[w] | comp))
+                        continue  # passes under the site
                 if keep_inner[k]:
                     continue
-                rr, cc = np.nonzero(lab == k)
                 cr, cc_ = (rr + ro) // F, (cc + co) // F
                 stretch = np.zeros_like(site50)
                 stretch[cr, cc_] = True
@@ -617,6 +785,29 @@ def _site_seeds(geom, bbox, rivers: np.ndarray, site50: np.ndarray,
     return (r + ro) * (x1 - x0) + (c + co)
 
 
+def _window_seeds(i: int, bbox, rivers, site50, river50, under) -> np.ndarray:
+    """:func:`_site_seeds` of site ``i``, with the structures that count for it."""
+    canal = _W["canal_site"][i]
+    kw = (dict(under=under[0], under_frac=CANAL_FRAC) if canal
+          else dict(under=under[1], under_min=PIPED_MIN_M))
+    seeds = _site_seeds(_W["sites"].geometry.values[i], bbox, rivers, site50, river50, **kw)
+    beside = _W.get("flood", {}).get(i)
+    if beside is not None:  # the river beside a floodplain site that floods it
+        line = _raster([g for g in shapely.clip_by_rect(beside, *bbox) if not g.is_empty], bbox, all_touched=True)
+        seeds = np.union1d(seeds, np.flatnonzero(line.reshape(-1)))
+    return seeds
+
+
+def _crosses(comp: np.ndarray, outside: np.ndarray) -> bool:
+    """Whether a river stretch inside a site (``comp``) continues outside the site at two
+    or more places (``outside``: river cells outside the polygon)."""
+    rr, cc = np.nonzero(comp)
+    r0, r1 = max(rr.min() - 3, 0), rr.max() + 4
+    c0, c1 = max(cc.min() - 3, 0), cc.max() + 4
+    ring = dilate(comp[r0:r1, c0:c1], 2) & outside[r0:r1, c0:c1]
+    return components(ring)[1] >= 2
+
+
 def window_dirs(key, zips: list[str]) -> dict | None:
     """Read, condition and route the 1 m DTM of a window (core tile plus margin)."""
     tx, ty = key
@@ -629,11 +820,11 @@ def window_dirs(key, zips: list[str]) -> dict | None:
         return None
 
     # coarse (50 m) land for the window
-    r0 = GRID_N - (bbox[3] // CELL)
+    r0 = GRID_TOPC - (bbox[3] // CELL)
     c0 = bbox[0] // CELL
     land50 = np.zeros((WIN, WIN), bool)
     rr0, cc0 = max(r0, 0), max(c0, 0)
-    rr1, cc1 = min(r0 + WIN, GRID_N), min(c0 + WIN, GRID_N)
+    rr1, cc1 = min(r0 + WIN, GRID_R), min(c0 + WIN, GRID_C)
     land50[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = (
         (np.asarray(_W["d8"][rr0:rr1, cc0:cc1]) < 8) & (np.asarray(_W["sea"][rr0:rr1, cc0:cc1]) == 0))
 
@@ -684,6 +875,7 @@ def process_window(key, zips: list[str]) -> dict:
     up = _up
     sites = _W["sites"]
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
+    under = _under_rasters(bbox)
     pieces = []
     for g0 in range(0, len(entries), 64):
         group = entries[g0:g0 + 64]
@@ -707,7 +899,7 @@ def process_window(key, zips: list[str]) -> dict:
         bits = np.zeros(n1 * n1, np.uint64)
         for b, (i, _) in enumerate(group):
             site50 = (base50 >> np.uint64(b)) & np.uint64(1) == 1
-            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, site50, river50)
+            seeds = _window_seeds(i, bbox, rivers, site50, river50, under)
             if seeds.size:
                 bits[seeds] |= np.uint64(1 << b)
         labels, _, rounds, expanded = band_refine(dirs, n1, n1, active, base, bits)
@@ -756,10 +948,10 @@ def exact_window(key, zips: list[str]) -> dict:
         # Tidal and sea water follows the freshwater-route rule of the 50 m model, not
         # the 1 m terrain of the flats: a path reaching it takes the site's 50 m
         # membership of that water cell.
-        r0, c0 = GRID_N - (bbox[3] // CELL), bbox[0] // CELL
+        r0, c0 = GRID_TOPC - (bbox[3] // CELL), bbox[0] // CELL
         w50 = np.zeros((WIN, WIN), bool)
         rr0, cc0 = max(r0, 0), max(c0, 0)
-        rr1, cc1 = min(r0 + WIN, GRID_N), min(c0 + WIN, GRID_N)
+        rr1, cc1 = min(r0 + WIN, GRID_R), min(c0 + WIN, GRID_C)
         w50[rr0 - r0:rr1 - r0, cc0 - c0:cc1 - c0] = np.asarray(_W["water"][rr0:rr1, cc0:cc1]) != 0
         if w50.any():
             active[_up(w50).reshape(-1)] = 0
@@ -768,6 +960,7 @@ def exact_window(key, zips: list[str]) -> dict:
     active[gap_ends] = 0
     stats["gap_ends"] = int(gap_ends.sum())
     river50 = rivers.reshape(WIN, F, WIN, F).any(axis=(1, 3))
+    under = _under_rasters(bbox)
     sites = _W["sites"]
     for g0 in range(0, len(job["sites"]), 64):
         ids = job["sites"][g0:g0 + 64]
@@ -776,7 +969,7 @@ def exact_window(key, zips: list[str]) -> dict:
         for b, (i, packed) in enumerate(zip(ids, job["masks"][g0:g0 + 64])):
             m = np.unpackbits(packed)[:WIN * WIN].reshape(WIN, WIN).astype(bool)
             base50[m] |= np.uint64(1 << b)
-            seeds = _site_seeds(sites.geometry.values[i], bbox, rivers, m, river50)
+            seeds = _window_seeds(i, bbox, rivers, m, river50, under)
             if seeds.size:
                 bits[seeds] |= np.uint64(1 << b)
         base = _up(base50).reshape(-1)
@@ -854,6 +1047,7 @@ def _finish(key, stats, pieces) -> dict:
 
 # --- scheduler -------------------------------------------------------------
 
+@_gridded
 def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
         max_cached: int = 400, limit: int | None = None, only=None,
         overrides: Path | None = None, done_dir: Path | None = None, exact: Path | None = None) -> None:
@@ -866,6 +1060,7 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     workdir, outdir = Path(workdir), Path(outdir)
     dl = Downloads(workdir / "refine" / "tiles", pause=pause)
     culverts.all_extracts(workdir / "refine")
+    culverts.canals(workdir / "refine")
     prep_path = prepare(workdir, base50_dir(workdir, outdir), dl)
     with open(prep_path, "rb") as f:
         prep = pickle.load(f)
@@ -920,13 +1115,22 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
             else:
                 time.sleep(5)
                 continue
+            deferred = False
             while not state["stop"]:
                 with lock:
                     cached = sum(1 for x in os.scandir(dl.dir) if x.name.endswith(".zip") or x.is_dir())
                     head = state["head"]
                 if cached < max_cached or first[t] <= head + 2 * workers or t in attempts:
                     break
+                # a retry is due: the windows at the head may be waiting for it, and they
+                # free the cache this tile waits for, so do it first (else neither moves)
+                if any(x[0] <= time.monotonic() for x in later):
+                    queue.appendleft(t)
+                    deferred = True
+                    break
                 time.sleep(2)
+            if deferred or state["stop"]:
+                continue
             try:
                 dl.fetch(t, index[t], land=None if isinstance(index[t], str) else _tile_land(workdir, t))
                 with lock:
@@ -1061,6 +1265,7 @@ URBAN_ENCLOSED_SHARE = 0.8  # share of a cut-off block's edge that must border t
 URBAN_MIN_M2 = 2500.0
 
 
+@_gridded
 def road_density(workdir: Path) -> Path:
     """Build (once) ``refine/road_density_100m.npy``: km of road per km² on a 100 m grid over
     the 700 km extent (row 0 at the north), averaged over 500 m, from the roads of
@@ -1069,8 +1274,8 @@ def road_density(workdir: Path) -> Path:
     out = rdir / "road_density_100m.npy"
     if out.exists():
         return out
-    n = GRID_N * CELL // DENSITY_CELL
-    acc = np.zeros(n * n, np.float64)
+    nr, nc = GRID_R * CELL // DENSITY_CELL, GRID_C * CELL // DENSITY_CELL
+    acc = np.zeros(nr * nc, np.float64)
     for f in sorted(rdir.glob("roads_*.parquet")):
         r = gpd.read_parquet(f)
         g = r.geometry.values[(r.subtype.values == "road") & (r["class"].values != "track")]
@@ -1080,10 +1285,10 @@ def road_density(workdir: Path) -> Path:
             xy, idx = shapely.get_coordinates(part, return_index=True)
             w = shapely.length(part)[idx] / np.bincount(idx, minlength=len(part))[idx]
             col = (xy[:, 0] // DENSITY_CELL).astype(np.int64)
-            row = ((GRID_N * CELL - xy[:, 1]) // DENSITY_CELL).astype(np.int64)
-            ok = (col >= 0) & (col < n) & (row >= 0) & (row < n)
-            acc += np.bincount(row[ok] * n + col[ok], weights=w[ok], minlength=n * n)
-    a = acc.reshape(n, n)
+            row = ((GRID_TOP - xy[:, 1]) // DENSITY_CELL).astype(np.int64)
+            ok = (col >= 0) & (col < nc) & (row >= 0) & (row < nr)
+            acc += np.bincount(row[ok] * nc + col[ok], weights=w[ok], minlength=nr * nc)
+    a = acc.reshape(nr, nc)
     k = DENSITY_RADIUS_CELLS
     c = np.pad(a, k).cumsum(0).cumsum(1)
     c = np.pad(c, ((1, 0), (1, 0)))
@@ -1097,13 +1302,17 @@ def _density_of(poly, dens) -> float:
     """Mean road density (km/km²) over the 100 m cells whose centres lie in ``poly``."""
     x0, y0, x1, y1 = poly.bounds
     c0, c1 = int(x0 // DENSITY_CELL), int(x1 // DENSITY_CELL) + 1
-    r0, r1 = int((GRID_N * CELL - y1) // DENSITY_CELL), int((GRID_N * CELL - y0) // DENSITY_CELL) + 1
+    r0, r1 = int((GRID_TOP - y1) // DENSITY_CELL), int((GRID_TOP - y0) // DENSITY_CELL) + 1
     cc, rr = np.meshgrid(np.arange(c0, c1), np.arange(r0, r1))
-    xs, ys = cc * DENSITY_CELL + DENSITY_CELL / 2, GRID_N * CELL - rr * DENSITY_CELL - DENSITY_CELL / 2
-    inside = shapely.contains_xy(poly, xs, ys)
+    xs, ys = cc * DENSITY_CELL + DENSITY_CELL / 2, GRID_TOP - rr * DENSITY_CELL - DENSITY_CELL / 2
+    inside = (shapely.contains_xy(poly, xs, ys) & (rr >= 0) & (rr < dens.shape[0])
+              & (cc >= 0) & (cc < dens.shape[1]))
     if not inside.any():
         p = poly.representative_point()
-        return float(dens[int((GRID_N * CELL - p.y) // DENSITY_CELL), int(p.x // DENSITY_CELL)])
+        r, c = int((GRID_TOP - p.y) // DENSITY_CELL), int(p.x // DENSITY_CELL)
+        if not (0 <= r < dens.shape[0] and 0 <= c < dens.shape[1]):
+            return 0.0
+        return float(dens[r, c])
     return float(dens[rr[inside], cc[inside]].mean())
 
 
@@ -1133,14 +1342,16 @@ FALLBACK_SEAM_M = (250.0, 2000.0)
 FALLBACK_SEAM_SHARE = 0.01
 
 
+@_gridded
 def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.0,
-             fallback: bool = False) -> gpd.GeoDataFrame:
+             fallback: bool = False, only=None) -> gpd.GeoDataFrame:
     """Combine the 50 m watersheds with the 1 m pieces, one site per task in parallel.
 
     Outside the cores of the windows that refined a site, its watershed keeps the 50 m
     geometry; inside them it is replaced by the 1 m pieces. ``simplify`` (metres) is applied
     to each assembled geometry. With ``fallback``, watersheds whose 1 m pieces still
     disagree along tile edges keep their 50 m geometry (columns ``seam_m``, ``seam_fallback``).
+    ``only`` assembles just those sites (indices); the other rows are left as their base.
     """
     rdir = Path(workdir) / "refine"
     pub = base_layer(workdir, outdir)
@@ -1151,6 +1362,8 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
         tx, ty = map(int, f.stem.split("_"))
         t = pq.read_table(f, columns=["site", "wkb"]).to_pydict()
         for s, w in zip(t["site"], t["wkb"]):
+            if only is not None and s not in only:
+                continue
             ws, wk = parts.setdefault(int(s), ([], []))
             ws.append((tx, ty))
             wk.append(w)
@@ -1163,7 +1376,7 @@ def assemble(workdir: Path, outdir: Path, workers: int = 4, simplify: float = 0.
               undrawn=undrawn_cores(workdir, wins))
     geoms = list(pub.geometry.values)
     if simplify > 0:
-        rest = [i for i in range(len(pub)) if i not in parts]
+        rest = [i for i in (range(len(pub)) if only is None else sorted(only)) if i not in parts]
         geoms_rest = shapely.make_valid(shapely.union(
             shapely.simplify(pub.geometry.values[rest], simplify, preserve_topology=True),
             sites.geometry.values[rest]))
@@ -1292,6 +1505,7 @@ def _next_mask(m: np.ndarray, old, seen: list) -> np.ndarray | None:
     return m
 
 
+@_gridded
 def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
            max_cached: int = 400, passes: int = STITCH_PASSES, redo=(), step: bool = False) -> bool:
     """Run stitching passes until no seam is left (resumable); True when finished.
@@ -1414,9 +1628,9 @@ def _core_cells(key) -> np.ndarray:
     """Flat 50 m grid indices of a window core (row-major, north first)."""
     tx, ty = key
     k = TILE // CELL
-    r0, c0 = GRID_N - (ty + 1) * k, tx * k
+    r0, c0 = GRID_TOPC - (ty + 1) * k, tx * k
     rr, cc = np.mgrid[r0:r0 + k, c0:c0 + k]
-    return (rr * GRID_N + cc).reshape(-1)
+    return (rr * GRID_C + cc).reshape(-1)
 
 
 def _window_mask(key, geom, rt=None) -> np.ndarray:
@@ -1441,6 +1655,7 @@ ROUTE_MAX_STEPS = 4000  # 50 m cells (200 km)
 _RT: dict = {}
 
 
+@_gridded
 def route_grids(workdir: Path) -> dict | None:
     """Memory maps of the 50 m route, water, sea and D8 grids, or None for runs without
     the freshwater-route rule."""
@@ -1456,6 +1671,7 @@ def route_grids(workdir: Path) -> dict | None:
     return _RT if _RT["route"] is not None else None
 
 
+@_gridded
 def undrawn_cores(workdir: Path, windows) -> dict:
     """``{window: polygon}`` of the undrawn 50 m water cells in each window's core."""
     rt = route_grids(Path(workdir))
@@ -1463,11 +1679,11 @@ def undrawn_cores(workdir: Path, windows) -> dict:
     if rt is None:
         return out
     for tx, ty in windows:
-        r0, c0 = GRID_N - (ty * TILE + TILE) // CELL, tx * TILE // CELL
+        r0, c0 = GRID_TOPC - (ty * TILE + TILE) // CELL, tx * TILE // CELL
         n = TILE // CELL
-        if r0 < 0 or c0 < 0 or r0 + n > GRID_N or c0 + n > GRID_N:
+        if r0 < 0 or c0 < 0 or r0 + n > GRID_R or c0 + n > GRID_C:
             continue
-        idx = ((np.arange(n)[:, None] + r0) * GRID_N + (np.arange(n)[None, :] + c0)).reshape(-1)
+        idx = ((np.arange(n)[:, None] + r0) * GRID_C + (np.arange(n)[None, :] + c0)).reshape(-1)
         m = _undrawn(rt, idx).reshape(n, n)
         if m.any():
             tr = from_origin(tx * TILE, ty * TILE + TILE, CELL, CELL)
@@ -1486,11 +1702,11 @@ def _routed_mask(key, geom, m: np.ndarray, rt: dict) -> np.ndarray:
     enters ``geom`` (a cell whose centre lies in it) before reaching drawn ground or an
     outlet."""
     tx, ty = key
-    r0 = GRID_N - (ty * TILE + TILE + MARGIN) // CELL
+    r0 = GRID_TOPC - (ty * TILE + TILE + MARGIN) // CELL
     c0 = (tx * TILE - MARGIN) // CELL
     rr, cc = np.meshgrid(np.arange(WIN) + r0, np.arange(WIN) + c0, indexing="ij")
-    ok = ((rr >= 0) & (rr < GRID_N) & (cc >= 0) & (cc < GRID_N) & ~m).reshape(-1)
-    idx = (rr * GRID_N + cc).reshape(-1)[ok]
+    ok = ((rr >= 0) & (rr < GRID_R) & (cc >= 0) & (cc < GRID_C) & ~m).reshape(-1)
+    idx = (rr * GRID_C + cc).reshape(-1)[ok]
     und = _undrawn(rt, idx)
     if not und.any():
         return m
@@ -1502,22 +1718,24 @@ def _routed_mask(key, geom, m: np.ndarray, rt: dict) -> np.ndarray:
     for _ in range(ROUTE_MAX_STEPS):
         if act.size == 0:
             break
-        r, c = cur // GRID_N, cur % GRID_N
-        inside = shapely.contains_xy(geom, c * CELL + CELL / 2, GRID_N * CELL - r * CELL - CELL / 2)
+        r, c = cur // GRID_C, cur % GRID_C
+        inside = shapely.contains_xy(geom, c * CELL + CELL / 2, GRID_TOP - r * CELL - CELL / 2)
         res[act[inside]] = True
         d = rt["route"][cur].astype(np.int64)
         go = ~inside & _undrawn(rt, cur) & (d < 8)
         d = d[go]
-        act, cur = act[go], (r[go] + DROW[d]) * GRID_N + (c[go] + DCOL[d])
+        nr, nc = r[go] + DROW[d], c[go] + DCOL[d]
+        inb = (nr >= 0) & (nr < GRID_R) & (nc >= 0) & (nc < GRID_C)
+        act, cur = act[go][inb], (nr * GRID_C + nc)[inb]
     out = m.reshape(-1).copy()
     out[pos] = res
     return out.reshape(WIN, WIN)
 
 
+@_gridded
 def rebase(workdir: Path, outdir: Path) -> int:
     """Re-trace the 50 m watersheds from the 1 m answer at each site and plan the
     stitching pass that redraws them (see above); returns the number of sites changed."""
-    from .dem import Grid
     from .hydrology import upstream_cells
     from .watersheds import cells_to_polygon
 
@@ -1543,7 +1761,7 @@ def rebase(workdir: Path, outdir: Path) -> int:
 
     # the site's own windows: cores the site polygon reaches
     # only sites whose watershed drains into them directly over land (no estuary or sea path)
-    plain = ~pub.via_sea.values.astype(bool)
+    plain = ~_wet(pub)
     own: dict = {}
     for i, g in enumerate(sites.geometry.values):
         if not plain[i]:
@@ -1576,16 +1794,16 @@ def rebase(workdir: Path, outdir: Path) -> int:
     water = sorted(workdir.glob("water_*.npy"), key=lambda p: p.stat().st_mtime)
     block = (np.load(water[-1]) if water else np.load(next(workdir.glob("offshore_*.npy"))))
     block = block.reshape(-1).astype(np.uint8)
-    visited = np.zeros(GRID_N * GRID_N, np.uint8)
-    queue = np.zeros(GRID_N * GRID_N, np.int32)
-    grid = Grid(0.0, 0.0, GRID_N * CELL, GRID_N * CELL, CELL)
+    visited = np.zeros(GRID_R * GRID_C, np.uint8)
+    queue = np.zeros(GRID_R * GRID_C, np.int32)
+    grid = _grid()
     new: dict = {}
     for i in sorted(set(drain) - missing):
         seeds = np.concatenate(drain[i])
         cut = np.concatenate(block_cells[i])
         cut = cut[block[cut] == 0]
         block[cut] = 1
-        n = upstream_cells(d8, GRID_N, GRID_N, seeds, visited, queue, block) if seeds.size else 0
+        n = upstream_cells(d8, GRID_R, GRID_C, seeds, visited, queue, block) if seeds.size else 0
         block[cut] = 0
         site = sites.geometry.values[i]
         geom = shapely.union(cells_to_polygon(queue[:n], grid), site) if n else site
@@ -1670,16 +1888,16 @@ class _SiteRaster:
     def __init__(self, geom):
         x0, y0, x1, y1 = geom.bounds
         self.c0 = int(x0 // CELL) - 1
-        self.r0 = int((GRID_N * CELL - y1) // CELL) - 1
+        self.r0 = int((GRID_TOP - y1) // CELL) - 1
         nc = int(x1 // CELL) + 2 - self.c0
-        nr = int((GRID_N * CELL - y0) // CELL) + 2 - self.r0
-        tr = from_origin(self.c0 * CELL, GRID_N * CELL - self.r0 * CELL, CELL, CELL)
+        nr = int((GRID_TOP - y0) // CELL) + 2 - self.r0
+        tr = from_origin(self.c0 * CELL, GRID_TOP - self.r0 * CELL, CELL, CELL)
         self.a = features.rasterize([(geom, 1)], out_shape=(nr, nc), transform=tr, dtype=np.uint8)
 
     def window(self, key) -> np.ndarray:
         tx, ty = key
         wc0 = (tx * TILE - MARGIN) // CELL
-        wr0 = GRID_N - (ty * TILE + TILE + MARGIN) // CELL
+        wr0 = GRID_TOPC - (ty * TILE + TILE + MARGIN) // CELL
         m = np.zeros((WIN, WIN), np.uint8)
         r0, c0 = max(wr0, self.r0), max(wc0, self.c0)
         r1 = min(wr0 + WIN, self.r0 + self.a.shape[0])
@@ -1693,6 +1911,7 @@ def _differs(a, b) -> bool:
     return shapely.area(shapely.symmetric_difference(a, b)) > 1.0
 
 
+@_gridded
 def reseat(workdir: Path, newdir: Path) -> int:
     """Use the 50 m layers in ``newdir`` as the new base and plan the pass that
     redraws the windows they change; returns the number of sites changed."""
@@ -1782,6 +2001,7 @@ def reseat(workdir: Path, newdir: Path) -> int:
     return len(changed)
 
 
+@_gridded
 def run_pass(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
              max_cached: int = 400) -> None:
     """Run the latest planned stitching pass, if not already done (no new pass is planned)."""
@@ -1819,6 +2039,7 @@ def _exact_tag(rdir: Path) -> int:
     return k
 
 
+@_gridded
 def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int:
     """Plan an exact pass for every watershed with seams (or ``sites``): all windows it
     has 1 m pieces in, and the windows on both sides of each seam.  Returns the tag."""
@@ -1831,7 +2052,7 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
     p50 = base_layer(workdir, b50)
     tag = _exact_tag(rdir)
     rt = route_grids(workdir)
-    g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M)
+    g = assemble(workdir, b50, workers, simplify=STITCH_SIMPLIFY_M, only=set(sites) if sites is not None else None)
     seams = seam_windows(g, p50, index, workers)
     del g
     gc.collect()
@@ -1843,6 +2064,13 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
     if tag > 1:  # later passes: only the windows a site does not have yet
         prev = _exact_done(rdir)
         want = {i: {k for k in keys if (k, i) not in prev} for i, keys in want.items()}
+        if sites is not None:  # away from the site, share the paths other sites' passes stored
+            away = _away(rdir, want)
+            left = _borrow(rdir, tag, away, workers)
+            for k in set(away) - set(left):
+                for i in away[k]:
+                    want[i].discard(k)
+            log.info("exact pass %d: %d windows share stored paths", tag, len(away) - len(left))
         want = {i: keys for i, keys in want.items() if keys}
     else:
         for f in (rdir / "pieces").glob("*.parquet"):
@@ -1865,6 +2093,59 @@ def plan_exact(workdir: Path, outdir: Path, workers: int = 4, sites=None) -> int
     return tag
 
 
+def _load_exact(f: Path) -> dict:
+    """``sites``, ``out`` and ``exit`` of an exact labelling.  One written by
+    :func:`_borrow` holds no arrays but the name of the labelling (of other sites) whose
+    paths it shares: where a path leaves the window does not depend on the site, and the
+    path meets none of these sites on the way."""
+    z = np.load(f)
+    if "ref" not in z:
+        return {k: z[k] for k in ("sites", "out", "exit")}
+    ex = np.load(Path(f).with_name(str(z["ref"])))["exit"]
+    return {"sites": z["sites"], "out": np.zeros(ex.shape, np.uint64), "exit": ex}
+
+
+def _all_leave(f: Path) -> bool:
+    return bool((np.load(f)["exit"] >= 0).all())
+
+
+def _borrow(rdir: Path, tag: int, wanted: dict, workers: int = 4) -> dict:
+    """Give the sites of ``wanted`` (``{window: sites}``) the stored paths of the window's
+    latest labelling, where every path leaves the window (one that ends inside, at a gap or
+    the sea, takes the 50 m answer of its own site).  Returns what could not be borrowed."""
+    latest: dict = {}
+    for f in (rdir / "exact").glob("*_*_*_*.npz"):
+        tx, ty, k, g = map(int, f.stem.split("_"))
+        if (tx, ty) in wanted and (k, -g) > latest.get((tx, ty), ((0, 0), None))[0] and "exit" in np.load(f):
+            latest[(tx, ty)] = ((k, -g), f)
+    keys = sorted(latest)
+    with ProcessPoolExecutor(workers) as ex:
+        ok = {k for k, v in zip(keys, ex.map(_all_leave, [latest[k][1] for k in keys], chunksize=8)) if v}
+    for k in ok:
+        ids = sorted(wanted[k])
+        for g in range(0, len(ids), 64):
+            np.savez(rdir / "exact" / f"{k[0]}_{k[1]}_{tag}_{900 + g // 64}.npz",
+                     sites=np.asarray(ids[g:g + 64]), ref=np.asarray(latest[k][1].name))
+    return {k: v for k, v in wanted.items() if k not in ok}
+
+
+def _away(rdir: Path, want: dict) -> dict:
+    """``{window: sites}`` of ``want`` (``{site: windows}``) where neither the site nor a
+    river that floods it comes near the window, so its labelling can be borrowed."""
+    geoms = gpd.read_parquet(Path(rdir) / "sites.parquet").geometry.values
+    beside = _floodplain_rivers(rdir)
+    out: dict = {}
+    for i, keys in want.items():
+        own = [geoms[i], *beside.get(i, ())]
+        for g in own:
+            shapely.prepare(g)
+        for k in keys:
+            box = shapely.box(k[0] * TILE, k[1] * TILE, k[0] * TILE + TILE, k[1] * TILE + TILE)
+            if not any(shapely.dwithin(g, box, MARGIN) for g in own):
+                out.setdefault(k, set()).add(i)
+    return out
+
+
 def _exact_done(rdir: Path) -> dict:
     """``{(window, site): npz path}`` of the latest exact labelling of each pair."""
     out: dict = {}
@@ -1875,6 +2156,7 @@ def _exact_done(rdir: Path) -> dict:
     return out
 
 
+@_gridded
 def rebase_exact(workdir: Path, outdir: Path, sites) -> dict:
     """Re-trace the 50 m base of ``sites`` from their joined 1 m answer (see rebase):
     upstream on the 50 m flow grid from the 50 m cells that the 1 m pieces assign to the
@@ -1882,7 +2164,6 @@ def rebase_exact(workdir: Path, outdir: Path, sites) -> dict:
     not.  Unlike rebase, every window with 1 m pieces counts, not only the site's own.
     Updates ``rebase.parquet`` and returns ``{site: new geometry}`` for the sites whose
     base changed."""
-    from .dem import Grid
     from .hydrology import upstream_cells
     from .watersheds import cells_to_polygon
 
@@ -1903,9 +2184,9 @@ def rebase_exact(workdir: Path, outdir: Path, sites) -> dict:
     d8 = np.load(next(workdir.glob("d8_*.npy")), mmap_mode="r").reshape(-1)
     water = _water50(workdir)
     block = (np.asarray(water).reshape(-1) != 0).astype(np.uint8) if water is not None else np.zeros(d8.size, np.uint8)
-    visited = np.zeros(GRID_N * GRID_N, np.uint8)
-    queue = np.zeros(GRID_N * GRID_N, np.int32)
-    grid = Grid(0.0, 0.0, GRID_N * CELL, GRID_N * CELL, CELL)
+    visited = np.zeros(GRID_R * GRID_C, np.uint8)
+    queue = np.zeros(GRID_R * GRID_C, np.int32)
+    grid = _grid()
     _A.update(p50=pub.geometry.values, sites=site_geoms, parts=parts, simplify=0.0, fallback=False)
     new: dict = {}
     for i in sorted(parts):
@@ -1920,7 +2201,7 @@ def rebase_exact(workdir: Path, outdir: Path, sites) -> dict:
         seeds, cut = np.concatenate(seeds), np.concatenate(cut)
         cut = cut[block[cut] == 0]
         block[cut] = 1
-        n = upstream_cells(d8, GRID_N, GRID_N, seeds, visited, queue, block) if seeds.size else 0
+        n = upstream_cells(d8, GRID_R, GRID_C, seeds, visited, queue, block) if seeds.size else 0
         block[cut] = 0
         geom = shapely.make_valid(shapely.union(cells_to_polygon(queue[:n], grid), site_geoms[i])
                                   if n else site_geoms[i])
@@ -1941,6 +2222,7 @@ def rebase_exact(workdir: Path, outdir: Path, sites) -> dict:
     return new
 
 
+@_gridded
 def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
     """Write an exact plan for given ``{window: {site, ...}}`` (masks from the current
     base); returns its tag."""
@@ -1971,7 +2253,89 @@ def plan_exact_sites(workdir: Path, outdir: Path, entries: dict) -> int:
 
 
 
-def plan_coverage(workdir: Path, outdir: Path, extra_keys=(), source_dir: Path | None = None) -> int:
+BORROW_M = 1000.0  # m: windows this close to a boundary are joined too where paths can be borrowed
+
+
+@_gridded
+def plan_floodplain(workdir: Path, outdir: Path, workers: int = 4) -> int:
+    """Add the catchments of the rivers that flood floodplain sites from beside them
+    (:mod:`.floodplain`) and plan their 1 m boundaries; returns the exact pass's tag.
+
+    Each site's 50 m base gains the 50 m catchment of its stretches of river.  Windows that
+    touch the site or those stretches are labelled anew, with the river as a seed.  The
+    others along the new boundary share the stored paths of other sites' labellings
+    (:func:`_borrow`), and only those that cannot are labelled."""
+    from .hydrology import upstream_cells
+    from .watersheds import cells_to_polygon
+
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    (rdir / "exact").mkdir(exist_ok=True)
+    beside = _floodplain_rivers(rdir)
+    with open(rdir / "windows.pkl", "rb") as f:
+        index = set(pickle.load(f)["index"])
+    p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values.copy()
+    sites = gpd.read_parquet(rdir / "sites.parquet").geometry.values
+    d8, sea = (np.asarray(a).reshape(-1) for a in _coarse(workdir))
+    rt = route_grids(workdir)  # down through tidal reaches, never up them (step 7)
+    route = rt["route"] if rt is not None else d8
+    block, visited, queue = np.zeros(d8.size, np.uint8), np.zeros(d8.size, np.uint8), np.zeros(d8.size, np.int32)
+    grid = _grid()
+    for i, lines in beside.items():
+        xy = np.concatenate([shapely.get_coordinates(shapely.segmentize(g, 10.0)) for g in lines])
+        r, c = GRID_TOPC - 1 - (xy[:, 1] // CELL).astype(np.int64), (xy[:, 0] // CELL).astype(np.int64)
+        ok = (r >= 0) & (r < GRID_R) & (c >= 0) & (c < GRID_C)
+        n = upstream_cells(route, GRID_R, GRID_C, np.unique(r[ok] * GRID_C + c[ok]), visited, queue, block)
+        cells = queue[:n].astype(np.int64)
+        cells = cells[(sea[cells] == 0) & (d8[cells] != NODATA)]  # open sea is never drawn
+        old = p50[i].area / 1e6
+        if cells.size:
+            p50[i] = shapely.make_valid(shapely.union(p50[i], cells_to_polygon(cells, grid)))
+        log.info("floodplain: site %d %.1f -> %.1f km2", i, old, p50[i].area / 1e6)
+    rb = rdir / "rebase.parquet"
+    old = pq.read_table(rb).to_pydict() if rb.exists() else {"site": [], "wkb": []}
+    base = dict(zip(old["site"], old["wkb"]))
+    base.update({i: shapely.to_wkb(p50[i]) for i in beside})
+    pq.write_table(pa.table({"site": pa.array(list(base), pa.int64()),
+                             "wkb": pa.array(list(base.values()), pa.binary())}), rb.with_suffix(".part"))
+    os.replace(rb.with_suffix(".part"), rb)
+
+    keys = sorted(index)
+    tree = shapely.STRtree(shapely.box(*np.array([(x * TILE, y * TILE, x * TILE + TILE, y * TILE + TILE)
+                                                  for x, y in keys]).T))
+    near = lambda g, d: {keys[k] for k in tree.query(g, predicate="dwithin", distance=d)}  # noqa: E731
+    label: dict = {}
+    share: dict = {}
+    spare: dict = {}
+    for i, lines in beside.items():
+        line = shapely.boundary(p50[i])
+        own = near(sites[i], MARGIN) | near(shapely.union_all(lines), MARGIN)
+        edge = near(line, 0)
+        for k in own:
+            label.setdefault(k, set()).add(i)
+        for k in edge - own:
+            share.setdefault(k, set()).add(i)
+        for k in near(line, BORROW_M) - edge - own:
+            spare.setdefault(k, set()).add(i)
+    for f in (rdir / "pieces").glob("*.parquet"):  # and wherever a site has 1 m pieces already
+        k = tuple(map(int, f.stem.split("_")))
+        for i in set(pq.read_table(f, columns=["site"]).column("site").to_pylist()) & set(beside):
+            if i not in label.get(k, ()):
+                share.setdefault(k, set()).add(i)
+    tag = _exact_tag(rdir)
+    wanted = {k: share.get(k, set()) | spare.get(k, set()) for k in set(share) | set(spare)}
+    left = _borrow(rdir, tag, wanted, workers)
+    for k in left:
+        for i in share.get(k, ()):
+            label.setdefault(k, set()).add(i)
+    log.info("floodplain: %d sites, %d windows share stored paths, %d to label", len(beside),
+             len(wanted) - len(left), len(label))
+    return plan_exact_sites(workdir, outdir, label)
+
+
+@_gridded
+def plan_coverage(workdir: Path, outdir: Path, extra_keys=(), source_dir: Path | None = None,
+                  every: bool = False, own: bool = False) -> int:
     """Plan an exact pass over windows that the EA LIDAR Composite DTM does not cover
     (Wales, Scotland) and over ``extra_keys`` (windows with gaps in it).
 
@@ -1980,7 +2344,11 @@ def plan_coverage(workdir: Path, outdir: Path, extra_keys=(), source_dir: Path |
     read from the composite first and its gaps filled from the others.  The plan lists,
     for each window, every site whose 50 m boundary crosses its core.  Updates the window
     index in ``windows.pkl`` (the original is kept as ``windows_ea.pkl``); returns the
-    exact pass's tag."""
+    exact pass's tag.
+
+    ``every`` plans every window a 50 m boundary crosses, composite or not, and ``own``
+    adds, for each site, the windows its polygon reaches (on land): the first pass of a
+    new region (see :func:`plan_start`)."""
     from . import dtm_sources
 
     workdir, outdir = Path(workdir), Path(outdir)
@@ -2006,8 +2374,19 @@ def plan_coverage(workdir: Path, outdir: Path, extra_keys=(), source_dir: Path |
     entries: dict = {}
     for b, i in zip(bi, li):
         k = keys[b]
-        if k not in ea or k in extra:
+        if every or k not in ea or k in extra:
             entries.setdefault(k, set()).add(int(i))
+    if own:
+        sites = gpd.read_parquet(rdir / "sites.parquet").geometry.values
+        for i, g in enumerate(sites):
+            if g is None or g.is_empty:
+                continue
+            x0, y0, x1, y1 = g.bounds
+            for tx in range(int(x0 // TILE), int(x1 // TILE) + 1):
+                for ty in range(int(y0 // TILE), int(y1 // TILE) + 1):
+                    box = shapely.box(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE)
+                    if g.intersects(box) and _tile_land(workdir, (tx, ty)).any():
+                        entries.setdefault((tx, ty), set()).add(i)
     near = {(k[0] + dx, k[1] + dy) for k in entries for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
     src = dtm_sources.tile_sources(near, source_dir or workdir / "dtm_sources", rdir / "tiles", tile_origin)
     index = dict(ea)
@@ -2029,6 +2408,118 @@ def plan_coverage(workdir: Path, outdir: Path, extra_keys=(), source_dir: Path |
     os.replace(rdir / "windows.part", path)
     return plan_exact_sites(workdir, outdir, entries)
 
+@_gridded
+def plan_start(workdir: Path, outdir: Path, pause: float = 2.0) -> int:
+    """First exact pass of a region's run (Wales, Scotland), with every correction made in
+    England's passes built in: each window that a 50 m boundary crosses or a site polygon
+    reaches is labelled from full 1 m flow paths for every such site, from the multi-source
+    DTM (:func:`plan_coverage`), with gap and sea ends taking the 50 m answer, undrawn water
+    its routed membership, and culverts, bridges and road crossings opened.  Returns the
+    pass's tag."""
+    workdir, outdir = Path(workdir), Path(outdir)
+    prepare(workdir, base50_dir(workdir, outdir), Downloads(workdir / "refine" / "tiles", pause=pause))
+    return plan_coverage(workdir, outdir, every=True, own=True)
+
+
+@_gridded
+def plan_rebase(workdir: Path, outdir: Path) -> int:
+    """Re-trace each site's 50 m base from the joined 1 m answer in its own windows, and plan
+    the windows where a re-traced base is mixed and the site has no labelling yet.
+
+    As in :func:`rebase`: at 1 m a river counts as entering a site only if its mapped
+    channel runs inside the polygon, so many riverside sites lose the river basin that the
+    50 m model gave them (and some gain one).  A path from far up that basin reaches the
+    site's windows only through windows not labelled for the site, which answer from the
+    50 m base, so the base is re-traced: upstream on the 50 m grid from the cells of the
+    site's own windows (those its polygon reaches) that the 1 m answer assigns to it (at least
+    half the cell), not entering the cells there that it does not, nor water.  Sites with a
+    route through estuaries, coastal waters or the sea (:func:`_wet`) keep their base.  The sites to join
+    afterwards are saved in ``exact/followup<tag>.pkl``.  Returns the plan's tag."""
+    from .hydrology import upstream_cells
+    from .watersheds import cells_to_polygon
+
+    workdir, outdir = Path(workdir), Path(outdir)
+    rdir = workdir / "refine"
+    b50 = base50_dir(workdir, outdir)
+    pub = base_layer(workdir, b50)
+    sites = gpd.read_parquet(rdir / "sites.parquet").geometry.values
+    lat = _exact_done(rdir)
+    with open(rdir / "windows.pkl", "rb") as f:
+        index = set(pickle.load(f)["index"])
+    plain = ~_wet(pub) & (pub.watershed_cells.values > 0)
+    own: dict = {}
+    for i, g in enumerate(sites):
+        if not plain[i] or g is None or g.is_empty:
+            continue
+        x0, y0, x1, y1 = g.bounds
+        keys = [(tx, ty) for tx in range(int(x0 // TILE), int(x1 // TILE) + 1)
+                for ty in range(int(y0 // TILE), int(y1 // TILE) + 1)
+                if g.intersects(shapely.box(tx * TILE, ty * TILE, tx * TILE + TILE, ty * TILE + TILE))
+                and _tile_land(workdir, (tx, ty)).any()]
+        if keys and all((k, i) in lat for k in keys):
+            for k in keys:
+                own.setdefault(k, []).append(i)
+    drain: dict = {}
+    cut_cells: dict = {}
+    for key, ids in own.items():
+        f = rdir / "pieces" / f"{key[0]}_{key[1]}.parquet"
+        t = pq.read_table(f, columns=["site", "wkb"]).to_pydict() if f.exists() else {"site": [], "wkb": []}
+        got = dict(zip(t["site"], t["wkb"]))
+        cells = _core_cells(key)
+        for i in ids:
+            g = shapely.from_wkb(got[i]) if i in got else shapely.Polygon()
+            fr = _fraction50(g, key).reshape(-1) if not g.is_empty else np.zeros(cells.size)
+            drain.setdefault(i, []).append(cells[fr >= 0.5])
+            cut_cells.setdefault(i, []).append(cells[fr < 0.5])
+    d8 = np.load(next(workdir.glob("d8_*.npy")), mmap_mode="r").reshape(-1)
+    water = _water50(workdir)
+    block = ((np.asarray(water).reshape(-1) != 0).astype(np.uint8) if water is not None
+             else np.zeros(d8.size, np.uint8))
+    visited = np.zeros(GRID_R * GRID_C, np.uint8)
+    queue = np.zeros(GRID_R * GRID_C, np.int32)
+    grid = _grid()
+    new: dict = {}
+    for i in sorted(drain):
+        seeds = np.concatenate(drain[i])
+        cut = np.concatenate(cut_cells[i])
+        cut = cut[block[cut] == 0]
+        block[cut] = 1
+        n = upstream_cells(d8, GRID_R, GRID_C, seeds, visited, queue, block) if seeds.size else 0
+        block[cut] = 0
+        geom = shapely.make_valid(shapely.union(cells_to_polygon(queue[:n], grid), sites[i])
+                                  if n else sites[i])
+        a0, a1 = pub.geometry.values[i].area / 1e6, geom.area / 1e6
+        if abs(a1 - a0) > max(REBASE_MIN_KM2, REBASE_MIN_FRAC * a0):
+            new[i] = geom
+            log.info("rebase: %s %.1f -> %.1f km2", pub.site_name.values[i], a0, a1)
+    log.info("rebase: %d sites with labelled own windows, %d re-traced", len(drain), len(new))
+    if new:
+        rb = rdir / "rebase.parquet"
+        old = pq.read_table(rb).to_pydict() if rb.exists() else {"site": [], "wkb": []}
+        merged = dict(zip(old["site"], old["wkb"]))
+        merged.update({i: shapely.to_wkb(g) for i, g in new.items()})
+        pq.write_table(pa.table({"site": pa.array(list(merged), pa.int64()),
+                                 "wkb": pa.array(list(merged.values()), pa.binary())}), rb.with_suffix(".part"))
+        os.replace(rb.with_suffix(".part"), rb)
+    entries: dict = {}
+    for i, geom in new.items():
+        x0, y0, x1, y1 = geom.buffer(MARGIN).bounds
+        ras = _SiteRaster(geom)
+        for tx in range(int(x0 // TILE), int(x1 // TILE) + 1):
+            for ty in range(int(y0 // TILE), int(y1 // TILE) + 1):
+                key = (tx, ty)
+                if key not in index or (key, i) in lat:
+                    continue
+                bits = np.unpackbits(ras.window(key))[:WIN * WIN]
+                if 0 < bits.sum() < bits.size:
+                    entries.setdefault(key, set()).add(i)
+    tag = plan_exact_sites(workdir, outdir, entries)
+    with open(rdir / "exact" / f"followup{tag}.pkl", "wb") as f:
+        pickle.dump(sorted(new), f)
+    return tag
+
+
+@_gridded
 def extend_index(workdir: Path, outdir: Path, source_dir: Path | None = None, squares=None) -> int:
     """Give DTM sources to every window inside a 50 m watershed that has none yet.
 
@@ -2063,6 +2554,7 @@ def extend_index(workdir: Path, outdir: Path, source_dir: Path | None = None, sq
     return len(added)
 
 
+@_gridded
 def plan_followup(workdir: Path, outdir: Path) -> int:
     """Plan the follow-up exact pass for watersheds that kept a 50 m boundary.
 
@@ -2083,8 +2575,7 @@ def plan_followup(workdir: Path, outdir: Path) -> int:
                      for layer in bl.layer.unique()], ignore_index=True)
     m = bl[["layer", "site_code"]].merge(pub, on=["layer", "site_code"], how="left", validate="one_to_one")
     lid = m.lidar_1m.fillna(True).astype(bool).values
-    wet = (m.via_sea.fillna(False).astype(bool).values
-           | (bl.estuaries.fillna("") != "").values | (bl.coastal_waters.fillna("") != "").values)
+    wet = m.via_sea.fillna(False).astype(bool).values | _wet(bl)
     land = bl.watershed_cells.values > 0
     a = {int(i) for i in np.flatnonzero(~lid & wet & land)}
     b = [int(i) for i in np.flatnonzero(~lid & ~wet & land)]
@@ -2098,7 +2589,9 @@ def plan_followup(workdir: Path, outdir: Path) -> int:
         if water is None:
             return False
         tx, ty = key
-        r0 = GRID_N - (ty + 1) * k
+        r0 = GRID_TOPC - (ty + 1) * k
+        if r0 < 0 or r0 + k > GRID_R or (tx + 1) * k > GRID_C:
+            return False
         return bool(np.asarray(water[r0:r0 + k, tx * k:(tx + 1) * k]).any())
 
     bywin: dict = {}
@@ -2138,6 +2631,7 @@ def _latest_only(workdir: Path):
         return {i for v in pickle.load(fh)["windows"].values() for i in v["sites"]}
 
 
+@_gridded
 def run_exact(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
               max_cached: int = 400) -> None:
     """Run the latest exact plan (resumable)."""
@@ -2208,7 +2702,7 @@ _J: dict = {}
 
 
 def _join_group(f: str):
-    z = np.load(f)
+    z = _load_exact(f)
     ids = [int(i) for i in z["sites"]]
     tx, ty = map(int, Path(f).stem.split("_")[:2])
     latest, only = _J["latest"], _J.get("only")
@@ -2228,6 +2722,7 @@ def _join_group(f: str):
     return (tx, ty), [pieces[b] for b in mine]
 
 
+@_gridded
 def plan_relabel(workdir: Path, windows, outdir: Path | None = None, band_only: bool = False) -> int:
     """Write an exact plan that relabels ``windows`` (after a change to the window inputs,
     such as the culverts or the gap rule) for every site with 1 m pieces there: a site
@@ -2257,11 +2752,15 @@ def plan_relabel(workdir: Path, windows, outdir: Path | None = None, band_only: 
         if tag not in plans:
             with open(rdir / "exact" / f"plan{tag}.pkl", "rb") as fh:
                 plans[tag] = pickle.load(fh)["windows"]
-        job = plans[tag][w]
-        j = job["sites"].index(i)
+        job = plans[tag].get(w, {"sites": []})
         e = out.setdefault(w, {"sites": [], "masks": []})
         e["sites"].append(i)
-        e["masks"].append(job["masks"][j])
+        if i in job["sites"]:
+            e["masks"].append(job["masks"][job["sites"].index(i)])
+        else:  # borrowed from another site's labelling (see _borrow)
+            if outdir is None:
+                raise ValueError("relabelling borrowed windows needs outdir")
+            e["masks"].append(_window_mask(w, p50[i], route_grids(Path(workdir))))
     tag = _exact_tag(rdir)
     with open(rdir / "exact" / f"plan{tag}.pkl", "wb") as fh:
         pickle.dump({"tag": tag, "windows": out}, fh)
@@ -2272,6 +2771,7 @@ def plan_relabel(workdir: Path, windows, outdir: Path | None = None, band_only: 
 CULVERT_PLAN_M = 30.0
 
 
+@_gridded
 def plan_culverts(workdir: Path, outdir: Path, band_only: bool = False) -> int:
     """Plan relabelling the windows where a culvert (a crossing culvert, or a mapped culvert
     or bridge, now burned deeper) lies within :data:`CULVERT_PLAN_M` of a refined
@@ -2343,33 +2843,35 @@ def _merge_pieces(old: dict, got: dict) -> list:
     return keep + list(got.items())
 
 
+@_gridded
 def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
     """Join every exact labelling and write its pieces (replacing the site's pieces in
-    those windows); with ``only``, rewrite only those sites' pieces (the exits of every
-    labelling are still followed).  Returns the number of site-windows written."""
+    those windows); with ``only``, rewrite only those sites' pieces (following their exits
+    through every window labelled for them).  Returns the number of site-windows written."""
     workdir, outdir = Path(workdir), Path(outdir)
     rdir = workdir / "refine"
     p50 = base_layer(workdir, base50_dir(workdir, outdir)).geometry.values
     latest = _exact_done(rdir)
-    files = sorted(set(latest.values()))
+    only = set(only) if only is not None else None
+    # an exit is only ever followed for the site it belongs to, so with ``only`` no other
+    # site's labellings are read
+    files = sorted({f for (_, i), f in latest.items() if only is None or i in only})
+    if only is not None:
+        log.info("join: rewriting %d sites from %d labellings", len(only), len(files))
     rings: dict = {}
     for n, f in enumerate(files, 1):
-        z = np.load(f)
+        z = _load_exact(f)
         tx, ty = map(int, f.stem.split("_")[:2])
         ro, rx = _ring(z["out"]), _ring(z["exit"])
         for b, i in enumerate(int(i) for i in z["sites"]):
-            if latest.get(((tx, ty), i)) == f:
+            if latest.get(((tx, ty), i)) == f and (only is None or i in only):
                 rings[((tx, ty), i)] = (ro, rx, b)
         if n % 500 == 0:
             log.info("join: read %d / %d labellings", n, len(files))
     log.info("join: %d labellings, %d site-windows", len(files), len(rings))
     base_member = _base_member(rdir / "pieces", p50, latest)
 
-    _J.update(rings=rings, base=base_member, latest=latest, only=set(only) if only is not None else None)
-    if only is not None:
-        only = set(only)
-        files = [f for f in files if any(i in only for i in np.load(f)["sites"])]
-        log.info("join: rewriting %d sites from %d labellings", len(only), len(files))
+    _J.update(rings=rings, base=base_member, latest=latest, only=only)
     # Each labelling's polygons are checkpointed, so a join cut short resumes where it stopped.
     tag = hashlib.sha1(("\n".join(map(str, files)) + "|" + ",".join(map(str, sorted(only or ()))))
                        .encode()).hexdigest()[:12]
@@ -2394,6 +2896,7 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
             new.setdefault(key, {})[i] = wkb
     written = 0
     pdir = rdir / "pieces"
+    pdir.mkdir(exist_ok=True)  # a new region's first join makes it
     for key, got in new.items():
         f = pdir / f"{key[0]}_{key[1]}.parquet"
         t = pq.read_table(f).to_pydict() if f.exists() else {"site": [], "wkb": []}
@@ -2415,8 +2918,9 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
                                  description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
     ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
-                                        "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-culverts", "exact-run",
-                                        "exact-join"])
+                                        "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-culverts",
+                                        "exact-floodplain", "exact-run",
+                                        "exact-join", "start", "start-rebase"])
     ap.add_argument("--workdir", type=Path, default=Path("work"))
     ap.add_argument("--outdir", type=Path, default=Path("outputs"))
     ap.add_argument("--workers", type=int, default=3)
@@ -2425,10 +2929,12 @@ def main(argv=None) -> None:
     ap.add_argument("--limit", type=int, help="process at most this many windows")
     ap.add_argument("--windows", nargs="*", help="only these windows, as TX_TY")
     ap.add_argument("--new", type=Path, help="reseat: directory of the new 50 m layers")
+    ap.add_argument("--sites", nargs="*", help="assemble: update only these sites (layer:site_code) in outdir")
     ap.add_argument("--latest", action="store_true",
                     help="exact-join: only the sites of the latest plan (catch-up and follow-up passes)")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    set_grid(a.workdir)
     if a.command == "run":
         only = [tuple(map(int, w.split("_"))) for w in a.windows] if a.windows else None
         run(a.workdir, a.outdir, a.workers, a.pause, a.max_cached, a.limit, only)
@@ -2451,15 +2957,28 @@ def main(argv=None) -> None:
         culverts.all_crossing_culverts(a.workdir / "refine", next(a.workdir.glob("raw/**/oprvrs_gb.gpkg")))
         road_density(a.workdir)
         plan_culverts(a.workdir, a.outdir)
+    elif a.command == "exact-floodplain":
+        plan_floodplain(a.workdir, a.outdir)
     elif a.command == "exact-followup":
         plan_followup(a.workdir, a.outdir)
+    elif a.command == "start":
+        culverts.all_crossing_culverts(a.workdir / "refine", next(a.workdir.glob("raw/**/oprvrs_gb.gpkg")))
+        road_density(a.workdir)
+        plan_start(a.workdir, a.outdir, a.pause)
+    elif a.command == "start-rebase":
+        plan_rebase(a.workdir, a.outdir)
     elif a.command == "exact-run":
         run_exact(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     elif a.command == "exact-join":
         join_exact(a.workdir, a.outdir, a.workers, only=_latest_only(a.workdir) if a.latest else None)
     else:
-        from .publish import write_refined
-        write_refined(a.workdir, a.outdir, workers=a.workers)
+        from .publish import update_refined, write_refined
+        if a.sites:
+            sites = pq.read_table(a.workdir / "refine" / "sites.parquet", columns=["layer", "site_code"]).to_pandas()
+            at = {f"{k}:{c}": i for i, (k, c) in enumerate(zip(sites.layer, sites.site_code))}
+            update_refined(a.workdir, a.outdir, {at[c] for c in a.sites}, workers=a.workers)
+        else:
+            write_refined(a.workdir, a.outdir, workers=a.workers)
 
 
 if __name__ == "__main__":
