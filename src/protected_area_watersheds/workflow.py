@@ -259,7 +259,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(
         prog="python -m protected_area_watersheds.workflow",
         description="Run the whole pipeline for one country. Rerun the same command to resume an interrupted run.")
-    ap.add_argument("region", choices=list(REGIONS))
+    ap.add_argument("region", choices=list(REGIONS), help="the country to run")
     ap.add_argument("--workdir", type=Path, help="downloads and intermediate files (default: work, work_wales "
                                                  "or work_scotland)")
     ap.add_argument("--outdir", type=Path, help="the final layers (default: <workdir>/final)")

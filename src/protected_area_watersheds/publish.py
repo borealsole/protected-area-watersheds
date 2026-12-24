@@ -301,7 +301,8 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.publish",
                                  description="Write GeoPackage copies of the GeoParquet outputs, or "
                                              "update their fields on rivers that flood a site.")
-    ap.add_argument("command", choices=["gpkg", "floodplain-fields"])
+    ap.add_argument("command", choices=["gpkg", "floodplain-fields"],
+                    help="gpkg: write GeoPackage copies; floodplain-fields: update the fields on flooding rivers")
     ap.add_argument("--workdir", type=Path, default=Path("work"),
                     help="where floodplain-fields finds the rivers (refine/floodplain_sites.parquet)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="directory of GeoParquet layers")

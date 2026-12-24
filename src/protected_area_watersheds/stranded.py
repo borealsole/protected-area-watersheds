@@ -317,7 +317,8 @@ def main(argv=None) -> None:
     """Command line: ``scan`` lists stranded blocks, ``prune`` removes them."""
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.stranded",
                                  description="Find or remove watershed blocks cut off from their site.")
-    ap.add_argument("command", choices=["scan", "prune"])
+    ap.add_argument("command", choices=["scan", "prune"],
+                    help="scan: list the blocks cut off from their site; prune: remove them from the layers")
     ap.add_argument("--workdir", type=Path, default=Path("work"), help="work directory of the run (default: work)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="the assembled layers")
     ap.add_argument("--min-km2", type=float, default=MIN_KM2,
