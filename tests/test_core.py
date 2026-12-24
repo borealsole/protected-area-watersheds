@@ -261,6 +261,14 @@ def test_via_sea_flags_land_reaching_site_through_water(tmp_path):
     assert mouth["via_sea"] and mouth["water_bodies"] == (1,)
     assert mouth["watershed_cells"] > 100
 
+    # a marine site holding more sea than there is land behind it: its own sea cells are in
+    # its direct trace, and must not hide the river that comes in down the inlet
+    marine = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(0, n, 13, n))))
+    assert marine["site_cells"] > marine["watershed_cells"] and marine["via_sea"]
+    # the same site away from the inlets has only land that drains straight into it
+    coast = w.delineate(("k", "c", "n", shapely.to_wkb(cell_box(26, n, 13, n))))
+    assert coast["watershed_cells"] and not coast["via_sea"]
+
 
 def test_lidar_esri_directions_and_window_edges():
     from protected_area_watersheds.lidar import window_directions
@@ -1024,6 +1032,46 @@ def test_river_brings_only_land_the_watershed_lacks():
     assert not tidal and total == new == 40 * 0.0025  # one column of cells, from the top down to y = 1,000
     total, new, _ = floodplain.new_land(line, shapely.box(900, 2000, 1000, 3000), grid, work)
     assert total == 0.1 and abs(new - 0.05) < 1e-9
+
+
+def test_river_name_prefers_the_river_and_keeps_the_welsh_name():
+    from protected_area_watersheds.stranded import river_name
+
+    assert river_name("Afon Hafren", "River Severn") == "River Severn (Afon Hafren)"
+    assert river_name("Wall Ridge Reach", "River Ouse") == "River Ouse"
+    assert river_name("River Thames", "River Isis") == "River Thames"
+    assert river_name("Mill Avon", None) == "Mill Avon"
+    assert river_name(None, float("nan")) == ""
+
+
+def test_floodplain_fields_describe_connected_sites_only(tmp_path):
+    import geopandas as gpd
+    import pandas as pd
+
+    from protected_area_watersheds import publish
+
+    (tmp_path / "refine").mkdir()
+    pd.DataFrame({"layer": ["sssi", "sssi", "sac"], "site_code": ["1", "2", "2"]}).to_parquet(
+        tmp_path / "refine" / "sites.parquet")
+    sheds = [shapely.box(0, 0, 3000, 1000), shapely.box(0, 0, 9000, 9000)]
+    g = gpd.GeoDataFrame({"site_code": ["2", "1"], "via_sea": [False, True], "watershed_area_km2": [81.0, 3.0]},
+                         geometry=sheds[::-1], crs=27700)
+    plain = publish.floodplain_fields(tmp_path, "sssi", g)
+    assert not plain.floodplain_river.any() and (plain.flood_rivers == "").all()
+    assert (plain.watershed_area_local_km2 == plain.watershed_area_km2).all()
+    # site 1 (SSSI 2) had 2 km2, of which 1 is no longer in its watershed; site 2 is the SAC
+    gpd.GeoDataFrame({"site": [1, 2], "rivers": ["River Ouse; Old Ouse", ""]},
+                     geometry=[shapely.box(8000, 0, 10000, 1000), sheds[0]], crs=27700).to_parquet(
+        tmp_path / "refine" / "floodplain_sites.parquet")
+    for _ in range(2):  # running it again changes nothing
+        g = publish.floodplain_fields(tmp_path, "sssi", g)
+        assert list(g.columns) == ["site_code", "via_sea", "floodplain_river", "flood_rivers",
+                                   "watershed_area_km2", "watershed_area_local_km2", "geometry"]
+        assert g.floodplain_river.tolist() == [True, False]
+        assert g.flood_rivers.tolist() == ["River Ouse; Old Ouse", ""]
+        assert g.watershed_area_local_km2.tolist() == [1.0, 3.0]
+    sac = publish.floodplain_fields(tmp_path, "sac", g[g.site_code == "2"])
+    assert sac.floodplain_river.all() and sac.flood_rivers.tolist() == [""]
 
 
 def test_large_boxes_are_split_without_gaps():

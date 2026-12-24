@@ -6,6 +6,8 @@ floodplain meadow, marsh or reedbed beside a river is flooded by it.  This modul
 sites and writes the stretches of river that flood each one to
 ``refine/floodplain_rivers.parquet``; :func:`refine.plan_floodplain` then adds the rivers'
 catchments, seeding the site's watershed from those stretches as well as from the site.
+``refine/floodplain_sites.parquet`` keeps the rivers' names and each site's watershed without
+them, for the fields ``flood_rivers`` and ``watershed_area_local_km2``.
 
 Each separate area of a site (parts under :data:`GAP_M` apart) is tested, as a river inside any
 part of a site counts too.  A river within :data:`RIVER_M` of an area, or inside it, is
@@ -488,15 +490,27 @@ def _flooded_site(i: int) -> list[dict]:
                 continue
             km2, extra, tidal = new_land(line, _F["sheds"][i], grid, _F["work"])
             if extra >= max(MIN_KM2, NEW_SHARE * km2):
-                new.append((k, shapely.union(line, twins(line, k, rivers, grid)), km2, extra, tidal))
+                new.append((k, shapely.union(line, twins(line, k, rivers, grid)), km2, extra, tidal, f))
         if new:
             out.append(dict(site=i, area=area, flooded=share, new=new))
     return out
 
 
+def _names(new, rivers: Rivers) -> str:
+    """The names of the rivers in ``new`` (see :func:`_flooded_site`) and of those that feed
+    its side arms, largest catchment first; ``; `` between them, empty if none is named."""
+    km2: dict = {}
+    for v in new:
+        for k in (v[0], v[5]):
+            if rivers.name[k]:
+                km2[rivers.name[k]] = max(v[2], km2.get(rivers.name[k], 0.0))
+    return "; ".join(sorted(km2, key=lambda n: (-km2[n], n)))
+
+
 def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
-    """Write ``refine/floodplain_rivers.parquet`` (site index, river stretch) and return a
-    table of every area of a site that a river beside it floods, with the decision."""
+    """Write ``refine/floodplain_rivers.parquet`` (site index, river stretch) and
+    ``refine/floodplain_sites.parquet`` (site index, river names, watershed without them), and
+    return a table of every area of a site that a river beside it floods, with the decision."""
     workdir, outdir = Path(workdir), Path(outdir)
     rdir = workdir / "refine"
     rj = workdir / "region.json"
@@ -527,7 +541,7 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
     where = np.array([a["area"] for a in found])
     hab = _around(_habitats, region, where, 0, workdir / "habitats")
     marsh, wood = hab[hab.wet], hab[hab.wood]
-    rows, out = [], []
+    rows, out, names = [], [], {}
     rivers = _F["rivers"]
     for f in found:
         i, share, new = f["site"], f["flooded"], f["new"]
@@ -540,9 +554,15 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
                          new_km2=max(v[3] for v in new), area_ha=f["area"].area / 1e4,
                          site_ha=geoms[i].area / 1e4, flooded=share, wet_habitat=a, woodland=b,
                          tidal=any(v[4] for v in new), connect=not why, reason=why,
-                         rivers=", ".join(sorted({rivers.name[v[0]] for v in new if rivers.name[v[0]]}))))
+                         rivers=_names(new, rivers)))
         if not why:
             out += [dict(site=i, tidal=v[4], geometry=v[1]) for v in new]
+            names.setdefault(i, []).extend(new)
+    local = gpd.GeoDataFrame([dict(site=i, rivers=_names(new, rivers), geometry=_F["sheds"][i])
+                              for i, new in sorted(names.items())],
+                             columns=["site", "rivers", "geometry"], geometry="geometry", crs=27700)
+    local.to_parquet(rdir / "floodplain_sites.part")
+    os.replace(rdir / "floodplain_sites.part", rdir / "floodplain_sites.parquet")
     _F.clear()
     t = gpd.GeoDataFrame(out, columns=["site", "tidal", "geometry"], geometry="geometry", crs=27700)
     t.to_parquet(rdir / "floodplain_rivers.part")
