@@ -48,6 +48,8 @@
         linkText: d.link ? d.link.text : null,
         estuaries: f.estuaries === undefined ? "" : r[f.estuaries],
         coastal: f.coastal_waters === undefined ? "" : r[f.coastal_waters],
+        floodRivers: f.flood_rivers === undefined ? null : r[f.flood_rivers],
+        localKm2: f.local_km2 === undefined ? null : r[f.local_km2],
       }));
       d.byCode = new Map(d.rows.map((r) => [r.code, r]));
       for (const r of d.rows) r.search = `${r.name} ${r.code}`.toLowerCase();
@@ -304,6 +306,17 @@
     if (row.viaSea) {
       const li = el("li");
       li.append(el("span", "flag", "via sea"), " Part of this watershed reaches the site only across tidal water or the sea, not by draining into it directly.");
+      notes.append(li);
+    }
+    if (row.floodRivers !== null) {
+      const li = el("li");
+      const names = row.floodRivers ? row.floodRivers.split("; ") : [];
+      const many = names.length > 1;
+      li.append(el("span", "flag", "river floods site"),
+        ` The national flood maps show ${many ? "these rivers" : names.length ? "this river" : "a nearby river"} `
+        + `flooding much of the site, so ${many ? "their catchments are" : "its catchment is"} included`);
+      if (names.length) li.append(": ", el("strong", null, names.join(", ")));
+      li.append(`. Without ${many ? "them" : "it"} the watershed is ${fmtKm2(row.localKm2)} km².`);
       notes.append(li);
     }
     if (row.estuaries) {

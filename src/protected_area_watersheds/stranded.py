@@ -110,6 +110,17 @@ def follow_outlet(block, geom, site, grid) -> tuple[int, str]:
     return gap, "end"
 
 
+def river_name(name, other) -> str:
+    """One name for a link that OS Open Rivers gives two: the river's, not that of a reach or
+    pool on it, and both where one is Welsh ("River Severn (Afon Hafren)")."""
+    name, other = (n if isinstance(n, str) else "" for n in (name, other))
+    if name.startswith("Afon ") and other.startswith("River "):
+        return f"{other} ({name})"
+    if other.startswith("River ") and not name.startswith("River "):
+        return other
+    return name or other
+
+
 class Rivers:
     """OS Open Rivers links, followed downstream or upstream.  Canal links carry the network
     on, as some rivers share their channel with a canal (the Kennet), but a canal itself
@@ -120,8 +131,9 @@ class Rivers:
         self.start = np.where(rev, links.end_node, links.start_node)
         self.end = np.where(rev, links.start_node, links.end_node)
         self.canal = (links.form == "canal").values
-        self.name = (links.watercourse_name.fillna("").values if "watercourse_name" in links
-                     else np.full(len(links), ""))
+        names = [links[c] if c in links else [None] * len(links)
+                 for c in ("watercourse_name", "watercourse_name_alternative")]
+        self.name = np.array([river_name(a, b) for a, b in zip(*names)], dtype=object)
         self.geom = shapely.force_2d(links.geometry.values)
         self.tree = shapely.STRtree(self.geom)
         self.next: dict = {}
@@ -168,7 +180,8 @@ class Rivers:
 def read_rivers(workdir: Path) -> Rivers:
     return Rivers(gpd.read_file(
         next(Path(workdir).glob("raw/**/oprvrs_gb.gpkg")), layer="watercourse_link",
-        columns=["form", "flow_direction", "start_node", "end_node", "watercourse_name"]))
+        columns=["form", "flow_direction", "start_node", "end_node", "watercourse_name",
+                 "watercourse_name_alternative"]))
 
 
 def _grid(workdir: Path) -> dict:

@@ -89,6 +89,15 @@ FLOODPLAIN = {
 }
 
 
+FLOODPLAIN_FIELDS = ("floodplain_river", "flood_rivers", "watershed_area_local_km2")
+
+
+def _own_metadata(path: Path) -> dict:
+    """The key-value metadata of a layer, less what the GeoParquet writer adds."""
+    return {k.decode(): v.decode() for k, v in (pq.read_metadata(path).metadata or {}).items()
+            if k not in (b"geo", b"ARROW:schema", b"pandas")}
+
+
 def _floodplain_md(workdir: Path, md: dict) -> None:
     """Name the flood and habitat maps in the metadata of layers that used them."""
     from .regions import region_of
@@ -112,6 +121,46 @@ def _tidal(workdir: Path, layer: str) -> set:
     return set(s.site_code[s.layer == layer])
 
 
+def floodplain_fields(workdir: Path, layer: str, g: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Set the fields of a published ``layer`` that tell of rivers connected to a floodplain
+    or wetland site by the flood maps (:mod:`.floodplain`):
+
+    * ``floodplain_river``: whether the site has such a river;
+    * ``flood_rivers``: the rivers' names, largest first, ``; `` between them;
+    * ``watershed_area_local_km2``: the area of the watershed without the catchment they
+      added; the same as ``watershed_area_km2`` at every other site.
+    """
+    names, local = {}, {}
+    f = Path(workdir) / "refine" / "floodplain_sites.parquet"
+    if f.exists():
+        t = gpd.read_parquet(f)
+        sites = pq.read_table(f.with_name("sites.parquet"), columns=["layer", "site_code"]).to_pandas()
+        t = t[(sites.layer[t.site] == layer).values]
+        code = sites.site_code[t.site].values
+        names, local = dict(zip(code, t.rivers)), dict(zip(code, t.geometry.values))
+    g = g.drop(columns=[c for c in FLOODPLAIN_FIELDS if c in g])
+    area = g.watershed_area_km2.values.astype(float).copy()
+    for n in np.flatnonzero(g.site_code.isin(local).values):
+        both = shapely.intersection(local[g.site_code.iloc[n]], g.geometry.iloc[n])
+        area[n] = min(round(both.area / 1e6, 4), area[n])
+    at = g.columns.get_loc("via_sea") + 1
+    g.insert(at, "floodplain_river", g.site_code.isin(names).values)
+    g.insert(at + 1, "flood_rivers", g.site_code.map(names).fillna("").values)
+    g.insert(g.columns.get_loc("watershed_area_km2") + 1, "watershed_area_local_km2", area)
+    return g
+
+
+def add_floodplain_fields(workdir: Path, outdir: Path) -> None:
+    """Bring :func:`floodplain_fields` up to date in the layers of ``outdir``, changing
+    nothing else."""
+    for k in LAYERS:
+        path = Path(outdir) / f"{k}_watersheds.parquet"
+        g = floodplain_fields(workdir, k, gpd.read_parquet(path))
+        _write_geoparquet(g, path, _own_metadata(path))
+        log.info("%s: %d of %d sites have a river that floods them", path.name,
+                 int(g.floodplain_river.sum()), len(g))
+
+
 def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                   workers: int = 4) -> dict[str, Path]:
     from .regions import region_of
@@ -130,8 +179,7 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
     out = {}
     for k in LAYERS:
         src = b50 / f"{k}_watersheds.parquet"
-        md = {kk.decode(): v.decode() for kk, v in (pq.read_metadata(src).metadata or {}).items()
-              if kk not in (b"geo", b"ARROW:schema", b"pandas")}
+        md = _own_metadata(src)
         g = gdf[gdf.layer == k].drop(columns=["layer"]).reset_index(drop=True)
         g.attrs = {}  # assemble() keeps each site's windows there; not for the file
         g["watershed_area_50m_km2"] = g["watershed_area_km2"]
@@ -142,6 +190,7 @@ def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
         cols.insert(cols.index("watershed_area_km2") + 1, cols.pop(cols.index("watershed_area_50m_km2")))
         g = g[cols + ["geometry"]]
         g["via_sea"] = g.via_sea.astype(bool) | g.site_code.isin(_tidal(workdir, k))
+        g = floodplain_fields(workdir, k, g)
         proc = json.loads(md["processing"])
         proc.update({"package": f"protected-area-watersheds {__version__}",
                      "refine_1m": {"tile_m": TILE, "margin_m": MARGIN, "band_m": BAND_M,
@@ -182,8 +231,7 @@ def update_refined(workdir: Path, outdir: Path, sites, simplify: float = SIMPLIF
         if g1.empty:
             continue
         path = outdir / f"{k}_watersheds.parquet"
-        md = {kk.decode(): v.decode() for kk, v in (pq.read_metadata(path).metadata or {}).items()
-              if kk not in (b"geo", b"ARROW:schema", b"pandas")}
+        md = _own_metadata(path)
         g = gpd.read_parquet(path)
         at = g.site_code.isin(g1.index).values
         g1 = g1.loc[g.site_code[at]]
@@ -194,6 +242,7 @@ def update_refined(workdir: Path, outdir: Path, sites, simplify: float = SIMPLIF
         g.loc[at, "watershed_area_km2"] = np.round(shapely.area(g1.geometry.values) / 1e6, 4)
         g.loc[at, "lidar_1m"] = ((g1.refined_windows > 0) & ~g1.seam_fallback).values
         g["via_sea"] = g.via_sea.astype(bool) | (at & g.site_code.isin(_tidal(workdir, k)))
+        g = floodplain_fields(workdir, k, g)
         _floodplain_md(workdir, md)
         _write_geoparquet(g, path, md)
         rows.append(pd.DataFrame({"layer": k, "site_code": g.site_code[at], "site_name": g.site_name[at],
@@ -246,15 +295,21 @@ def main(argv=None) -> None:
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.publish",
-                                 description="Write GeoPackage copies of the GeoParquet outputs.")
-    ap.add_argument("command", choices=["gpkg"])
+                                 description="Write GeoPackage copies of the GeoParquet outputs, or "
+                                             "update their fields on rivers that flood a site.")
+    ap.add_argument("command", choices=["gpkg", "floodplain-fields"])
+    ap.add_argument("--workdir", type=Path, default=Path("work"),
+                    help="where floodplain-fields finds the rivers (refine/floodplain_sites.parquet)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="directory of GeoParquet layers")
     ap.add_argument("--dest", type=Path, help="where to write the GeoPackages (default: --outdir)")
     ap.add_argument("--zip", action="store_true", help="pack each GeoPackage into a .gpkg.zip")
     ap.add_argument("--prefix", default="", help="put this before each file name, e.g. wales_")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    write_geopackages(a.outdir, a.dest, zipped=a.zip, prefix=a.prefix)
+    if a.command == "gpkg":
+        write_geopackages(a.outdir, a.dest, zipped=a.zip, prefix=a.prefix)
+    else:
+        add_floodplain_fields(a.workdir, a.outdir)
 
 
 if __name__ == "__main__":

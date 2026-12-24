@@ -146,6 +146,9 @@ def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = Non
                         url.removeprefix(prefix) if isinstance(url, str) and url.startswith(prefix) and prefix else None,
                         r.estuaries,
                         getattr(r, "coastal_waters", ""),
+                        # rivers connected by the flood maps (None: no such river; "": unnamed)
+                        r.flood_rivers if r.floodplain_river else None,
+                        round(float(r.watershed_area_local_km2), 3) if r.floodplain_river else None,
                     ])
                 index["designations"].append({
                     "id": lid, "country": country, "key": key, "short": SHORT[key], "label": ds.plural,
@@ -155,7 +158,7 @@ def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = Non
                     "link": {"prefix": prefix, "text": LINK_TEXT[country]} if prefix else None,
                     "fields": ["code", "name", "site_ha", "ws_km2", "via_sea", "clipped",
                                "ws_bbox", "site_bbox", "link_code", "estuaries",
-                               "coastal_waters"],
+                               "coastal_waters", "flood_rivers", "local_km2"],
                     "downloads": [
                         {"format": fmt, "href": f"downloads/{name}", "bytes": (downloads / name).stat().st_size}
                         for fmt, name in (("GeoParquet", download_name(country, key)),

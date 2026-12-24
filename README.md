@@ -55,7 +55,10 @@ agency publishes.
 | `coastal_water_ids` | WFD water body IDs of those coastal water bodies |
 | `watershed_cells` | number of 50 m land cells in the 50 m watershed (site cells included) |
 | `via_sea` | `True` if some of the watershed reaches the site only across tidal water or sea outside the site: through an estuary, coastal water or the sea (steps 7–8), or down a tidal river that floods the site (step 11). `False` means every cell drains into the site directly (see caveats) |
+| `floodplain_river` | `True` if the flood maps connect a river to the site because it floods the site from beside it (step 11): 139 sites in England, 10 in Wales and 16 in Scotland. Rivers that run through a site are not flagged |
+| `flood_rivers` | names of those rivers in OS Open Rivers, largest catchment first; `; `-separated. Empty for other sites, and where none of the rivers has a name in the source |
 | `watershed_area_km2` | area of the output geometry |
+| `watershed_area_local_km2` | area of the watershed without the catchments that step 11 added. Equal to `watershed_area_km2` where `floodplain_river` is `False` |
 | `watershed_area_50m_km2` | area of the 50 m watershed from steps 1–8, before the 1 m refinement (step 9) |
 | `lidar_1m` | `True` if any part of the boundary was redrawn at 1 m (step 9). The rest of the boundary, where there is no LIDAR, follows 50 m cells. `False` where neighbouring 1 m tiles still disagreed (step 9, *Seam fallback*: 19 watersheds in England and 11 in Scotland), and for watersheds outside the LIDAR coverage or that are only the site itself (6 in England, 2 in Wales, 654 in Scotland) |
 | `geometry` | watershed (MultiPolygon), always containing the whole site polygon |
@@ -376,7 +379,9 @@ ws.loc[ws.site_name == "River Wye", ["site_name", "watershed_area_km2"]]
     Old Pulford Brook Meadows SSSI). This step connected 139 watersheds in England, 10 in Wales
     and 16 in Scotland. The largest gains are the Severn at Severn Ham SSSI, Tewkesbury (9,853
     km²), the Trent at Lea Marsh SSSI (8,670 km²) and the Thames at Dumsey Meadow SSSI (8,215
-    km²).
+    km²). `floodplain_river` marks the connected sites, `flood_rivers` names their rivers and
+    `watershed_area_local_km2` gives the area of the watershed without them. For five watersheds in
+    England and seven in Scotland that area comes from a 50 m boundary.
 
 ### Validation
 
@@ -519,6 +524,10 @@ python -m protected_area_watersheds.stranded prune --workdir work_wales --outdir
 r assemble --outdir outputs/wales
 ```
 
+`assemble` also fills `floodplain_river`, `flood_rivers` and `watershed_area_local_km2` from
+step 11's results. To update only those fields in layers that are already assembled:
+`python -m protected_area_watersheds.publish floodplain-fields --workdir work_wales --outdir outputs/wales`.
+
 England's run:
 
 ```bash
@@ -654,8 +663,11 @@ Tests: `pip install -e .[test] && pytest`.
   defences, sluices and pumps: a meadow behind a flood bank counts as flooded. Many of these
   watersheds are very large for the size of the site: Severn Ham SSSI at Tewkesbury (72 ha) has
   9,854 km² of the Severn and Avon. Where the river reaches the site only in floods, the land
-  draining straight into it matters more the rest of the time. Compare `watershed_area_km2`
-  with `watershed_area_50m_km2` to find sites that the river rules changed.
+  draining straight into it matters more the rest of the time. `floodplain_river` marks the
+  sites that step 11 connected, and `watershed_area_local_km2` gives their watershed without the
+  added catchments. That local area still holds any river the site had already: Portholme SSSI
+  has 2,827 of its 2,833 km² without step 11, because its boundary took in the Great Ouse's
+  basin in step 9, while the smaller Portholme SAC has 0.93 of 2,835 km².
 * **Seams.** In England, 486 refined watersheds keep short straight seams along 5 km tile edges where
   neighbouring tiles disagree (median 25 m a watershed; see step 9). A later check
   (`scripts/tile_edge_scan.py`) found seams hidden from that count, where a re-traced 50 m
