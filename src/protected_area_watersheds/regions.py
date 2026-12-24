@@ -5,8 +5,12 @@ the extent of the 50 m grid (every catchment draining to the country's sites mus
 inside it), the culvert, bridge and road extracts used by the 1 m refinement, and the
 protected-site layers (:data:`.sources.REGION_SITE_DATASETS`).  The work directory of a
 run records its region, and the extent it covers, in ``region.json``; a directory without
-one is England's.  A run may cover part of a region (``--bounds``), to try the whole
-pipeline on a small area: its culvert, bridge and road extracts are then cut to that extent.
+one is England's.
+
+A run may cover part of a region, to try the whole pipeline on a small area.  ``--sites-in``
+picks the sites, and ``--bounds`` the extent of the grid, to which the culvert, bridge and
+road extracts are also cut.  The grid must hold the whole basin of every site picked, and the
+sea off their coast, or their watersheds are cut short.
 """
 from __future__ import annotations
 
@@ -41,13 +45,20 @@ SCOTLAND_SOUTH_BBOX = (0, 480000, 490000, 658000)
 
 @dataclass(frozen=True)
 class Region:
-    """A country as processed: its key, name, grid extent and culvert and road extracts."""
+    """A country as processed: its key, name, grid extent and culvert and road extracts, and
+    for a run of part of it, the box (BNG m) whose sites are run (``None``: every site)."""
 
     key: str
     name: str
     # extent of the 50 m grid (BNG m; multiples of the 5 km tile)
     bounds: tuple[int, int, int, int]
     extracts: tuple[Extract, ...] = field(default_factory=tuple)
+    sites_in: tuple[int, int, int, int] | None = None
+
+    def box(self) -> tuple[int, int, int, int] | None:
+        """The box that a site must lie in to be run: ``sites_in``, or the extent of a run of
+        part of the region.  ``None`` for the whole region."""
+        return self.sites_in or (self.bounds if self.bounds != REGIONS[self.key].bounds else None)
 
 
 ENGLAND_EXTRACTS = (Extract(ENGLAND_BBOX, "england"), Extract(NORTH_BBOX, "north"))
@@ -80,27 +91,34 @@ def _within(region: Region, bounds) -> Region:
     return replace(region, bounds=bounds, extracts=tuple(ex))
 
 
-def write_region(workdir: Path, key: str, bounds=None) -> Region:
-    """Record that ``workdir`` holds the run of region ``key``, over ``bounds`` (BNG m) if
-    given.  Raises if it already holds a run of another region or extent."""
+def part_of(key: str, bounds=None, sites_in=None) -> Region:
+    """Region ``key``, limited to the extent ``bounds`` and to the sites inside ``sites_in``
+    (boxes in BNG m) where given."""
     region = _within(REGIONS[key], bounds) if bounds is not None else REGIONS[key]
+    return replace(region, sites_in=tuple(int(v) for v in sites_in) if sites_in is not None else None)
+
+
+def write_region(workdir: Path, key: str, bounds=None, sites_in=None) -> Region:
+    """Record that ``workdir`` holds the run of region ``key``, limited as in :func:`part_of`.
+    Raises if it already holds a run of another region, extent or choice of sites."""
+    region = part_of(key, bounds, sites_in)
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / "region.json"
     if path.exists():
         old = region_of(workdir)
-        if (old.key, old.bounds) != (region.key, region.bounds):
-            raise RuntimeError(f"{workdir} holds another run ({old.key}, {old.bounds}); "
-                               "use another --workdir")
+        if old != region:
+            raise RuntimeError(f"{workdir} holds another run ({old.key}, extent {old.bounds}, sites in "
+                               f"{old.box() or 'all of it'}); use another --workdir")
     path.write_text(json.dumps(asdict(region)))
     return region
 
 
 def region_of(workdir: Path) -> Region:
     """The region of the run in ``workdir`` (England if it has no ``region.json``), limited to
-    the extent the run covers."""
+    the extent and the sites that the run covers."""
     path = Path(workdir) / "region.json"
     if not path.exists():
         return REGIONS["england"]
     d = json.loads(path.read_text())
-    return _within(REGIONS[d["key"]], d.get("bounds", REGIONS[d["key"]].bounds))
+    return part_of(d["key"], d.get("bounds"), d.get("sites_in"))

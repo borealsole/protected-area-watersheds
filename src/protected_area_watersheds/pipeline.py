@@ -61,6 +61,8 @@ class Config:
     # all of England plus every Welsh and Scottish catchment that drains into England
     # (the Tweed basin ends near northing 670 km), E 0-700 km and N 0-700 km.
     bounds: tuple[float, float, float, float] | None = None
+    # only the sites inside this box (BNG m); None takes every site inside the domain
+    sites_in: tuple[float, float, float, float] | None = None
     # england, wales or scotland: whose protected sites (and, for Scotland, SEPA's water bodies)
     region: str = "england"
     burn_rivers: bool = True
@@ -216,17 +218,17 @@ def run(cfg: Config) -> dict[str, Path]:
     region = REGIONS[cfg.region]
     if cfg.bounds is None:
         cfg.bounds = tuple(float(v) for v in region.bounds)
-    write_region(cfg.workdir, cfg.region, cfg.bounds)
+    part = write_region(cfg.workdir, cfg.region, cfg.bounds, cfg.sites_in).box()
     datasets = REGION_SITE_DATASETS[cfg.region]
 
     site_files = {k: download_sites(datasets[k], cfg.workdir / "raw" / "sites")
                   for k in cfg.designations}
     retrieved = {k: json.loads(p.read_text())["retrieved"] for k, p in site_files.items()}
     sites = {k: load_sites(p, datasets[k]) for k, p in site_files.items()}
-    if tuple(cfg.bounds) != tuple(region.bounds):  # part of a region: only the sites inside it
-        box = shapely.box(*cfg.bounds)
+    if part is not None:
+        box = shapely.box(*part)
         sites = {k: g[shapely.covers(box, g.geometry.values)].reset_index(drop=True) for k, g in sites.items()}
-        log.info("%s: %d sites inside the extent", cfg.bounds, sum(map(len, sites.values())))
+        log.info("%s: %d sites inside", part, sum(map(len, sites.values())))
 
     grids, grid = flow_directions(cfg)
     wbs = None
@@ -308,6 +310,7 @@ def run(cfg: Config) -> dict[str, Path]:
             "processing": json.dumps(
                 {"package": f"protected-area-watersheds {__version__}",
                  "region": cfg.region, "cellsize_m": grid.cellsize, "bounds": cfg.bounds,
+                 **({"sites_in": cfg.sites_in} if cfg.sites_in else {}),
                  "burn_rivers": cfg.burn_rivers, "burn_depth_m": cfg.burn_depth,
                  "plume": cfg.plume, "plume_m": cfg.plume_m, "reach_m": cfg.reach_m,
                  "near_m": seaward.NEAR_M,

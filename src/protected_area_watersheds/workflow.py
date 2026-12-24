@@ -22,7 +22,8 @@ Publish    :mod:`.publish`: write the final layers; :mod:`.provenance` records t
 A finished step leaves a marker in ``<workdir>/steps``.  Rerunning the same command after an
 interruption skips the finished steps and resumes the one that was cut short.  The final layers
 go to ``<workdir>/final`` unless ``--outdir`` names another place, so a run never touches the
-published layers in ``outputs/``.  ``--bounds`` tries the pipeline on a small area.
+published layers in ``outputs/``.  ``--sites-in`` and ``--bounds`` try the pipeline
+on a small area.
 """
 
 from __future__ import annotations
@@ -40,7 +41,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from .regions import REGIONS, region_of
+from .regions import REGIONS, part_of, region_of
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +80,7 @@ class Options:
     pause: float = 2.0
     max_cached: int = 40
     rounds: int = 3
+    sites_in: tuple[int, int, int, int] | None = None
     tries: int = 3
 
 
@@ -103,7 +105,8 @@ def steps(o: Options) -> list[Step]:
     out = [
         Step("layers50", "download the inputs and trace the 50 m watersheds", "cli",
              ("--region", o.region, *work, "--outdir", base, *many,
-              *(("--bounds", *map(str, o.bounds)) if o.bounds else ()))),
+              *(("--bounds", *map(str, o.bounds)) if o.bounds else ()),
+              *(("--sites-in", *map(str, o.sites_in)) if o.sites_in else ()))),
         Step("start", "fetch culverts, bridges and roads; plan every 1 m window", "refine", refine("start")),
         *draw("first", "every boundary", "plan", first=True),
         Step("rebase", "re-trace the 50 m outline of riverside sites from the 1 m answer", "refine",
@@ -212,8 +215,9 @@ def run(o: Options, until: str | None = None) -> None:
         raise ValueError(f"no step {until!r}; see --list")
     if (o.workdir / "region.json").exists():
         r = region_of(o.workdir)
-        if r.key != o.region or r.bounds != tuple(o.bounds or REGIONS[o.region].bounds):
-            raise RuntimeError(f"{o.workdir} holds a run of {r.name} over {r.bounds}; use another --workdir")
+        if r != part_of(o.region, o.bounds, o.sites_in):
+            raise RuntimeError(f"{o.workdir} holds another run ({r.name}, extent {r.bounds}, sites in "
+                               f"{r.box() or 'all of it'}); use another --workdir")
     for n, step in enumerate(todo, 1):
         mark = done / f"{step.name}.json"
         if not mark.exists():
@@ -264,8 +268,10 @@ def main(argv=None) -> None:
                                                  "or work_scotland)")
     ap.add_argument("--outdir", type=Path, help="the final layers (default: <workdir>/final)")
     ap.add_argument("--bounds", nargs=4, type=int, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
-                    help="only the sites inside this extent, in British National Grid metres: XMIN must be 0 and "
-                         "the others multiples of 5000. Land draining in from outside it is missed")
+                    help="model only this extent, in British National Grid metres: XMIN must be 0 and the others "
+                         "multiples of 5000. It must hold the whole basin of every site run, and the sea off its coast")
+    ap.add_argument("--sites-in", nargs=4, type=int, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
+                    help="run only the sites inside this box, in the same metres (default: every site inside --bounds)")
     ap.add_argument("--share", type=Path, metavar="WORKDIR",
                     help="reuse the downloads of another country's run")
     ap.add_argument("--workers", type=int, default=4, help="parallel processes (default: 4; about 4 GB of memory each)")
@@ -281,7 +287,7 @@ def main(argv=None) -> None:
         ap.error("--bounds: XMIN must be 0 and the others multiples of 5000")
     workdir = a.workdir or WORKDIRS[a.region]
     o = Options(a.region, workdir, a.outdir or workdir / "final", tuple(a.bounds) if a.bounds else None,
-                a.workers, a.pause, a.max_cached, a.rounds)
+                a.workers, a.pause, a.max_cached, a.rounds, sites_in=tuple(a.sites_in) if a.sites_in else None)
     if a.list:
         for s in steps(o):
             print(f"{'done' if (o.workdir / 'steps' / f'{s.name}.json').exists() else '-':5} {s.name:14} {s.about}")

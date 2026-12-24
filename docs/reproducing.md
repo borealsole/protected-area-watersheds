@@ -63,13 +63,17 @@ export OVERTURE_RELEASE=2026-12-16.0
 This runs every step on the 30 sites of west Cornwall:
 
 ```bash
-pixi run pipeline england --bounds 0 20000 165000 45000 --workdir work_cornwall
+pixi run pipeline england --workdir work_cornwall \
+    --sites-in 0 20000 165000 45000 --bounds 0 0 250000 100000
 pixi run check compare outputs work_cornwall/final --common
 ```
 
-`--bounds` takes the west, south, east and north edges in British National Grid metres. The west edge
-must be 0 and the others multiples of 5,000. Only sites wholly inside are run. Land that drains in from outside
-the area is missed, so choose an area bounded by sea or by large river basins.
+Both boxes give the west, south, east and north edges in British National Grid metres:
+
+* `--sites-in` picks the sites: those wholly inside this box.
+* `--bounds` is the extent of the 50 m model. It must hold the **whole basin of every site picked, and the sea
+  off their coast**. Land outside it is missing from the watersheds. The west edge must be 0 and the others multiples of 5,000.
+  Leave it out to model the whole country, which is always right but takes longer and needs more memory.
 
 ## 3. Run a country
 
@@ -163,7 +167,7 @@ for three reasons:
 |---|---|
 | The run stops, or the computer restarts | Run the same command again. |
 | "Overture Maps release … is no longer on S3" | Set `OVERTURE_RELEASE` as shown above. |
-| "holds another run" | The work directory belongs to another country or area. Give another `--workdir`. |
+| "holds another run" | The work directory belongs to another country, area or choice of sites. Give another `--workdir`. |
 | "another run is using" | A run in that work directory is still going. |
 | Warnings that a service "failed" or is "backing off" | Nothing: it waits and tries again. |
 | "windows without a result … keep the 50 m boundary" | Some LIDAR tiles could not be read, three times over. One tile is damaged at its source (NY5590). To try the others again, delete that step's file in `<workdir>/steps/` and every later one, and rerun. |

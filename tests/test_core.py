@@ -1102,6 +1102,46 @@ def test_region_file_keeps_the_extent_of_a_small_run(tmp_path):
         write_region(tmp_path, "wales", box)
 
 
+def test_sites_are_chosen_apart_from_the_extent(tmp_path):
+    from protected_area_watersheds.regions import REGIONS, region_of, write_region
+
+    grid, box = (0, 0, 250_000, 100_000), (0, 20_000, 165_000, 45_000)
+    assert REGIONS["england"].box() is None  # every site
+    assert write_region(tmp_path / "a", "england", grid).box() == grid
+    write_region(tmp_path / "b", "england", grid, box)
+    r = region_of(tmp_path / "b")
+    assert (r.bounds, r.box()) == (grid, box)
+    with pytest.raises(RuntimeError):  # a run of other sites needs its own directory
+        write_region(tmp_path / "b", "england", grid)
+    write_region(tmp_path / "c", "england", None, box)  # the whole grid, a few sites
+    assert (region_of(tmp_path / "c").bounds, region_of(tmp_path / "c").box()) == (REGIONS["england"].bounds, box)
+
+
+def test_prune_with_nothing_cut_off(tmp_path, monkeypatch):
+    import geopandas as gpd
+
+    from protected_area_watersheds import stranded
+
+    cols = ["layer", "site_code", "site_name", "site", "watershed_area_km2", "block_km2", "gap_cells", "meets"]
+    none = gpd.GeoDataFrame({c: [] for c in cols}, geometry=[], crs=27700)
+    monkeypatch.setattr(stranded, "scan", lambda *a, **k: none)
+    (tmp_path / "refine").mkdir()
+    assert len(stranded.prune(tmp_path, tmp_path)) == 0
+    assert not (tmp_path / "refine" / "rebase.parquet").exists()  # nothing was written
+    stranded.main(["prune", "--workdir", str(tmp_path), "--outdir", str(tmp_path)])  # and nothing to print
+
+
+def test_no_flood_maps_are_read_without_sites(tmp_path):
+    from protected_area_watersheds import floodplain
+
+    def never(*a):
+        """A download that must not happen."""
+        raise AssertionError
+
+    got = floodplain._around(never, "england", np.array([], object), 50, tmp_path / "zones")
+    assert len(got) == 0 and len(got[got.wet]) == 0 and len(got.geometry) == 0
+
+
 def test_road_density_counts_only_the_regions_own_extracts(tmp_path):
     import geopandas as gpd
 

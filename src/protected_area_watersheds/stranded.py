@@ -278,7 +278,7 @@ def prune(workdir: Path, outdir: Path, skip=(), min_km2: float = MIN_KM2) -> gpd
     rdir = workdir / "refine"
     found = scan(workdir, outdir, min_km2)
     skip = set(skip)
-    found = found[[(a, b) not in skip for a, b in zip(found.layer, found.site_code)]]
+    found = found[np.array([(a, b) not in skip for a, b in zip(found.layer, found.site_code)], bool)]
     if found.empty:
         return found
     gone = {int(i): shapely.union_all(v.geometry.values) for i, v in found.groupby("site")}
@@ -338,7 +338,8 @@ def main(argv=None) -> None:
             sites = pd.read_parquet(f.with_name("sites.parquet"), columns=["layer", "site_code"])
             skip += list(sites.loc[pd.read_parquet(f, columns=["site"]).site.unique()].itertuples(index=False, name=None))
         t = prune(a.workdir, a.outdir, skip, a.min_km2)
-    print(t.drop(columns=["geometry", "site"]).sort_values("block_km2", ascending=False).round(2).to_string(index=False))
+    if len(t):
+        print(t.drop(columns=["geometry", "site"]).sort_values("block_km2", ascending=False).round(2).to_string(index=False))
 
 
 if __name__ == "__main__":

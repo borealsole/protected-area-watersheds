@@ -161,7 +161,8 @@ def software() -> dict:
 def record(workdir: Path) -> dict:
     """The full record of the run in ``workdir``."""
     region = region_of(workdir)
-    return {"region": region.key, "bounds": list(region.bounds), "overture_release": OVERTURE_RELEASE,
+    part = {"sites_in": list(region.sites_in)} if region.sites_in else {}
+    return {"region": region.key, "bounds": list(region.bounds), **part, "overture_release": OVERTURE_RELEASE,
             "recorded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "software": software(),
             "inputs": inputs(workdir), "flood_maps": flood_maps(workdir), "lidar_1m": dtm_tiles(workdir)}
 
@@ -169,9 +170,9 @@ def record(workdir: Path) -> dict:
 def compare(a: dict, b: dict) -> list[tuple[str, str]]:
     """What differs between two records: ``(input or library, how)`` pairs."""
     out = []
-    for k in ("region", "bounds", "overture_release"):
-        if a[k] != b[k]:
-            out.append((k, f"{a[k]} -> {b[k]}"))
+    for k in ("region", "bounds", "sites_in", "overture_release"):
+        if a.get(k) != b.get(k):
+            out.append((k, f"{a.get(k)} -> {b.get(k)}"))
     for name in sorted(set(a["inputs"]) | set(b["inputs"])):
         x, y = a["inputs"].get(name), b["inputs"].get(name)
         if x is None or y is None:

@@ -100,7 +100,7 @@ cd protected-area-watersheds
 pixi run test                                     # install everything and run the unit tests
 
 # try every step on a small area first: the 30 sites of west Cornwall
-pixi run pipeline england --bounds 0 20000 165000 45000 --workdir work_cornwall
+pixi run pipeline england --workdir work_cornwall --sites-in 0 20000 165000 45000 --bounds 0 0 250000 100000
 
 # then a whole country
 pixi run pipeline england                         # about two to four days

@@ -250,7 +250,9 @@ def _around(what, region: str, sites: np.ndarray, margin: float, cache: Path, ne
     with ThreadPoolExecutor(2) as ex:
         got = list(ex.map(one, boxes))
     log.info("%s: %d boxes, %d features", cache.name, len(boxes), sum(map(len, got)))
-    d = pd.concat(got, ignore_index=True)
+    # the columns are there even if there is no box to read
+    none = gpd.GeoDataFrame({"wet": np.zeros(0, bool), "wood": np.zeros(0, bool)}, geometry=[], crs=27700)
+    d = pd.concat(got, ignore_index=True) if got else none
     return gpd.GeoDataFrame(d, geometry="geometry", crs=27700)
 
 
@@ -543,7 +545,7 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
     found.sort(key=lambda a: (a["site"], -a["area"].area))
     log.info("%d areas of %d sites are flooded by a river that brings new land", len(found),
              len({a["site"] for a in found}))
-    where = np.array([a["area"] for a in found])
+    where = np.array([a["area"] for a in found], object)
     hab = _around(_habitats, region, where, 0, workdir / "habitats")
     marsh, wood = hab[hab.wet], hab[hab.wood]
     rows, out, names = [], [], {}
@@ -565,11 +567,13 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
             names.setdefault(i, []).extend(new)
     local = gpd.GeoDataFrame([dict(site=i, rivers=_names(new, rivers), geometry=_F["sheds"][i])
                               for i, new in sorted(names.items())],
-                             columns=["site", "rivers", "geometry"], geometry="geometry", crs=27700)
+                             columns=["site", "rivers", "geometry"], geometry="geometry", crs=27700
+                             ).astype({"site": "int64", "rivers": str})
     local.to_parquet(rdir / "floodplain_sites.part")
     os.replace(rdir / "floodplain_sites.part", rdir / "floodplain_sites.parquet")
     _F.clear()
-    t = gpd.GeoDataFrame(out, columns=["site", "tidal", "geometry"], geometry="geometry", crs=27700)
+    t = gpd.GeoDataFrame(out, columns=["site", "tidal", "geometry"], geometry="geometry", crs=27700
+                         ).astype({"site": "int64", "tidal": bool})
     t.to_parquet(rdir / "floodplain_rivers.part")
     os.replace(rdir / "floodplain_rivers.part", rdir / "floodplain_rivers.parquet")
     log.info("%d floodplain or wetland sites are flooded by a river beside them", t.site.nunique())
@@ -589,7 +593,8 @@ def main(argv=None) -> None:
     t = find(a.workdir, a.outdir)
     if a.table:
         t.to_csv(a.table, index=False)
-    print(t.sort_values("flooded", ascending=False).round(2).to_string(index=False))
+    if len(t):
+        print(t.sort_values("flooded", ascending=False).round(2).to_string(index=False))
 
 
 if __name__ == "__main__":
