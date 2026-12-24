@@ -56,6 +56,7 @@ for _k in range(8):
 
 
 def base_url() -> str:
+    """The private service folder, from the environment variable; an error says how to set it."""
     url = os.environ.get(ENV_VAR, "").rstrip("/")
     if not url:
         raise RuntimeError(
@@ -70,6 +71,8 @@ class Client:
 
     def __init__(self, cache_dir: Path, max_requests: int = 30,
                  min_interval: float = MIN_INTERVAL_S):
+        """A client that caches rasters in ``cache_dir``, waits ``min_interval`` seconds between requests and
+        refuses to make more than ``max_requests``."""
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.max_requests = max_requests
@@ -80,6 +83,7 @@ class Client:
         self._session.headers["User-Agent"] = "protected-area-watersheds (research; low volume)"
 
     def _fetch(self, service: str, bbox: tuple[int, int, int, int], dest: Path) -> None:
+        """Download one window of an image service as a GeoTIFF, within the request budget."""
         if self.requests >= self.max_requests:
             raise RuntimeError(f"request budget of {self.max_requests} used up; not fetching more")
         x0, y0, x1, y1 = bbox
@@ -147,6 +151,7 @@ def window_directions(raw: np.ndarray) -> np.ndarray:
 
 
 def window_for(geom, pad: float) -> tuple[int, int, int, int]:
+    """A geometry's bounding box grown by ``pad`` metres, in whole metres."""
     x0, y0, x1, y1 = geom.bounds
     return (int(np.floor(x0 - pad)), int(np.floor(y0 - pad)),
             int(np.ceil(x1 + pad)), int(np.ceil(y1 + pad)))
@@ -183,6 +188,7 @@ def watershed_1m(client: Client, site, window: tuple[int, int, int, int]):
 
 
 def mask_to_polygon(mask: np.ndarray, transform):
+    """The cells of a mask as one (multi)polygon."""
     polys = [shapely.geometry.shape(g) for g, v in
              features.shapes(mask.astype(np.uint8), mask=mask, transform=transform, connectivity=8)
              if v == 1]

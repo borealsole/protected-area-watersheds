@@ -29,18 +29,22 @@ class Grid:
 
     @property
     def ncols(self) -> int:
+        """Number of columns."""
         return int(round((self.xmax - self.xmin) / self.cellsize))
 
     @property
     def nrows(self) -> int:
+        """Number of rows."""
         return int(round((self.ymax - self.ymin) / self.cellsize))
 
     @property
     def shape(self) -> tuple[int, int]:
+        """``(rows, columns)``, as numpy orders them."""
         return self.nrows, self.ncols
 
     @property
     def transform(self) -> Affine:
+        """The affine transform from (column, row) to easting and northing."""
         return Affine(self.cellsize, 0.0, self.xmin, 0.0, -self.cellsize, self.ymax)
 
 
@@ -72,6 +76,7 @@ def _parse_tile(blob: bytes):
 
 
 def _parse_batch(args):
+    """Parse several OS Terrain 50 tiles of the archive ``zip_path`` (one task of the worker pool)."""
     zip_path, names = args
     out = []
     with zipfile.ZipFile(zip_path) as outer:

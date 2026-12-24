@@ -74,10 +74,12 @@ class SiteDataset:
 
     @property
     def items_url(self) -> str:
+        """The dataset's OGC API Features address on the Defra Data Services Platform."""
         return f"{DSP}/{self.uuid}/ogc/features/v1/collections/{self.collection}/items"
 
     @property
     def landing_page(self) -> str:
+        """The page that describes the dataset and its licence."""
         return self.page or f"https://environment.data.gov.uk/dataset/{self.uuid}"
 
 
@@ -134,6 +136,7 @@ JNCC_SAC_URL = "https://sac.jncc.gov.uk/site/{code}"
 
 
 def _nrw(key, designation, plural, layer, code, name, link=""):
+    """A layer of Welsh protected sites, from Natural Resources Wales (DataMapWales WFS)."""
     return SiteDataset(key, designation, "", "", code, name, plural, link, service="wfs",
                        url=DATAMAP_WALES, type_name=f"inspire-nrw:{layer}",
                        page=f"https://datamap.gov.wales/layers/inspire-nrw:{layer}",
@@ -154,6 +157,7 @@ SITELINK_URL = "https://sitelink.nature.scot/site/{code}"
 
 
 def _ns(key, designation, plural, service, code, item):
+    """A layer of Scottish protected sites, from NatureScot (ArcGIS feature service)."""
     return SiteDataset(key, designation, "", "", code, "NAME", plural, "PA_CODE", service="arcgis",
                        url=f"{NATURESCOT_FS}/{service}/FeatureServer/0",
                        page=f"https://opendata.nature.scot/datasets/{item}",
@@ -177,12 +181,15 @@ REGION_SITE_DATASETS: dict[str, dict[str, SiteDataset]] = {
 
 @dataclass(frozen=True)
 class OSProduct:
+    """An OS OpenData product: its name and format in the OS Downloads API, and the file to take."""
+
     product: str
     fmt: str
     filename: str
 
     @property
     def list_url(self) -> str:
+        """The OS Downloads API listing of the product's files."""
         return f"https://api.os.uk/downloads/v1/products/{self.product}/downloads"
 
 
@@ -194,6 +201,7 @@ _session.headers["User-Agent"] = "protected-area-watersheds (python-requests)"
 
 
 def _get(url: str, **kw) -> requests.Response:
+    """GET ``url``, trying again up to four times with growing pauses."""
     for attempt in range(5):
         try:
             r = _session.get(url, timeout=600, **kw)
@@ -209,6 +217,7 @@ def _get(url: str, **kw) -> requests.Response:
 
 
 def _md5(path: Path) -> str:
+    """MD5 checksum of a file, to compare with the OS listing."""
     h = hashlib.md5()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 22), b""):

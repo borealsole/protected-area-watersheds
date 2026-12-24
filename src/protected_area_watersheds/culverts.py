@@ -54,7 +54,9 @@ RO_URL = ("https://services3.arcgis.com/Bb8lfThdhugyc4G3/arcgis/rest/services/"
           "River_Obstacles_Hub_-_Obstacles_Data_Public_View/FeatureServer/0/query")
 RO_ATTRIBUTION = "River Obstacles: © Environment Agency copyright and/or database right 2021 (OGL)."
 OVERTURE_BUCKET = "overturemaps-us-west-2"
-OVERTURE_RELEASE = "2026-11-18.0"
+# The release the published watersheds used.  Overture keeps only the latest releases on S3, so
+# a later run has to name a current one in the environment variable OVERTURE_RELEASE.
+OVERTURE_RELEASE = os.environ.get("OVERTURE_RELEASE", "2026-11-18.0")
 OSM_ATTRIBUTION = "© OpenStreetMap contributors (ODbL), via Overture Maps."
 TUNNEL_VALUES = ("culvert", "yes", "flooded")
 ROAD_CLASSES = ("motorway", "trunk", "primary", "secondary", "tertiary", "unclassified",
@@ -68,6 +70,8 @@ _last = [0.0]
 
 
 def _polite_get(url: str, min_interval: float = 10.0, method: str = "GET", **kw) -> requests.Response:
+    """Request ``url``, at least ``min_interval`` seconds after the last request, backing off and trying again
+    (four times in all) when the server is busy or does not answer."""
     for attempt in range(4):
         wait = _last[0] + min_interval - time.monotonic()
         if wait > 0:
@@ -125,30 +129,53 @@ def sepa_culverts(cache_dir: Path) -> gpd.GeoDataFrame:
 
 
 def _wgs84_box(bbox):
+    """The longitude and latitude box that contains a British National Grid ``bbox``."""
     x0, y0, x1, y1 = bbox
     t = Transformer.from_crs(27700, 4326, always_xy=True)
     xs, ys = t.transform([x0, x0, x1, x1], [y0, y1, y0, y1])
     return min(xs), min(ys), max(xs), max(ys)
 
 
-def _overture(kind: str, bbox, columns, extra=None):
-    """Read one Overture type for a BNG ``bbox`` (row groups pruned on bbox)."""
+def overture_releases(fs=None) -> list[str]:
+    """The Overture Maps releases that can be read from S3 now, oldest first."""
+    import pyarrow.fs as pafs
+
+    if fs is None:
+        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+        fs = pafs.S3FileSystem(anonymous=True, region="us-west-2", proxy_options=proxy or None)
+    return sorted(i.base_name for i in fs.get_file_info(pafs.FileSelector(f"{OVERTURE_BUCKET}/release/")))
+
+
+def _overture_dataset(kind: str, bbox, extra=None):
+    """The files of one Overture type (``kind``, such as ``theme=base/type=water``) in
+    :data:`OVERTURE_RELEASE`, and a filter for a BNG ``bbox`` (and ``extra``) that also prunes
+    row groups.  Raises, naming the current releases, if that release has been withdrawn."""
     import pyarrow.compute as pc
     import pyarrow.dataset as ds
     import pyarrow.fs as pafs
 
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
     fs = pafs.S3FileSystem(anonymous=True, region="us-west-2", proxy_options=proxy or None)
+    try:
+        d = ds.dataset(f"{OVERTURE_BUCKET}/release/{OVERTURE_RELEASE}/{kind}/", filesystem=fs, format="parquet")
+    except FileNotFoundError as e:
+        raise RuntimeError(f"Overture Maps release {OVERTURE_RELEASE} is no longer on S3; set the environment "
+                           f"variable OVERTURE_RELEASE to one of {', '.join(overture_releases(fs))}") from e
     w, s, e, n = _wgs84_box(bbox)
-    d = ds.dataset(f"{OVERTURE_BUCKET}/release/{OVERTURE_RELEASE}/{kind}/", filesystem=fs, format="parquet")
     f = ((pc.field("bbox", "xmin") <= e) & (pc.field("bbox", "xmax") >= w)
          & (pc.field("bbox", "ymin") <= n) & (pc.field("bbox", "ymax") >= s))
-    if extra is not None:
-        f = f & extra
+    return d, (f if extra is None else f & extra)
+
+
+def _overture(kind: str, bbox, columns, extra=None):
+    """Read one Overture type for a BNG ``bbox`` into a table (see :func:`_overture_dataset`)."""
+    d, f = _overture_dataset(kind, bbox, extra)
     return d.to_table(filter=f, columns=columns + ["geometry"])
 
 
+
 def _to_bng(table, cols):
+    """The columns ``cols`` of an Overture (Arrow, WGS84) table, with its geometry in British National Grid."""
     g = gpd.GeoDataFrame(table.drop(["geometry"]).to_pandas()[cols] if cols else None,
                          geometry=gpd.GeoSeries.from_wkb(table.column("geometry").to_pylist(), crs=4326))
     return g.to_crs(27700)
@@ -193,6 +220,7 @@ def osm_features(bbox, cache_dir: Path) -> dict[str, gpd.GeoDataFrame]:
         sd = seg.to_pandas()
 
         def bridged(flags):
+            """Whether any part of a road or railway segment carries the ``is_bridge`` flag."""
             return flags is not None and any(fl["values"] is not None and "is_bridge" in list(fl["values"]) for fl in flags)
 
         sd["bridge"] = [bridged(r if s == "road" else q) for s, r, q in zip(sd["subtype"], sd["road_flags"], sd["rail_flags"])]
@@ -251,10 +279,12 @@ def burn_culverts(z: np.ndarray, transform, lines=None, points=None, radius: flo
     edisc = (exx ** 2 + eyy ** 2) <= end_radius ** 2
 
     def cell(x, y):
+        """Row and column of the cell that holds a point."""
         c, r = inv * (x, y)
         return int(np.floor(r)), int(np.floor(c))
 
     def end_level(x, y):
+        """Lowest ground within the search radius of a culvert end, or NaN off the grid."""
         r, c = cell(x, y)
         r0, r1, c0, c1 = r - er, r + er + 1, c - er, c + er + 1
         if r1 <= 0 or c1 <= 0 or r0 >= nrows or c0 >= ncols:
@@ -321,19 +351,8 @@ BRIDGE_BUFFER_M = 15.0
 
 
 def _scan(kind: str, bbox, columns, extra=None):
-    """Batches of one Overture type for a BNG ``bbox`` (row groups pruned on bbox)."""
-    import pyarrow.compute as pc
-    import pyarrow.dataset as ds
-    import pyarrow.fs as pafs
-
-    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-    fs = pafs.S3FileSystem(anonymous=True, region="us-west-2", proxy_options=proxy or None)
-    w, s, e, n = _wgs84_box(bbox)
-    d = ds.dataset(f"{OVERTURE_BUCKET}/release/{OVERTURE_RELEASE}/{kind}/", filesystem=fs, format="parquet")
-    f = ((pc.field("bbox", "xmin") <= e) & (pc.field("bbox", "xmax") >= w)
-         & (pc.field("bbox", "ymin") <= n) & (pc.field("bbox", "ymax") >= s))
-    if extra is not None:
-        f = f & extra
+    """Batches of one Overture type for a BNG ``bbox`` (see :func:`_overture_dataset`)."""
+    d, f = _overture_dataset(kind, bbox, extra)
     yield from d.scanner(filter=f, columns=columns + ["geometry"], batch_size=65536).to_batches()
 
 
@@ -346,6 +365,7 @@ def osm_canals(dest: Path, bbox) -> Path:
     dest = Path(dest)
     if dest.exists():
         return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     for b in _scan("theme=base/type=water", bbox, ["subtype", "class", "source_tags"],
                    pc.field("subtype").isin(["stream", "river", "canal", "water"])):
@@ -409,6 +429,20 @@ def _clip(src: Path, dest: Path, bbox) -> Path:
     return dest
 
 
+def _clip_parent(paths: dict[str, Path], cache_dir: Path, spec: Extract | None, bbox) -> bool:
+    """Make the missing files of ``paths`` by clipping those of the extract's parent, where
+    the cache directory holds them (as when Scotland's run reuses England's downloads);
+    returns False, having done nothing, if it does not."""
+    if spec is None or not spec.parent:
+        return False
+    src = {k: Path(cache_dir) / f"{k}_{spec.parent}.parquet" for k, p in paths.items() if not p.exists()}
+    if not all(p.exists() for p in src.values()):
+        return False
+    for k, p in src.items():
+        _clip(p, paths[k], bbox)
+    return True
+
+
 def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
              spec: Extract | None = None) -> dict[str, Path]:
     """Fetch (once) the culvert and bridge data for ``bbox``.
@@ -431,10 +465,7 @@ def extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
              for k in ("ro_culverts", "osm_culverts", "osm_bridge_waterways")}
     if all(p.exists() for p in paths.values()):
         return paths
-    if spec is not None and spec.parent:
-        for k, p in paths.items():
-            if not p.exists():
-                _clip(cache_dir / f"{k}_{spec.parent}.parquet", p, bbox)
+    if _clip_parent(paths, cache_dir, spec, bbox):
         return paths
     to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
 
@@ -521,10 +552,7 @@ def network_extracts(cache_dir: Path, bbox=ENGLAND_BBOX, name: str = "england",
 
     cache_dir = Path(cache_dir)
     paths = {k: cache_dir / f"{k}_{name}.parquet" for k in ("roads", "waterways")}
-    if spec is not None and spec.parent:
-        for k, p in paths.items():
-            if not p.exists():
-                _clip(cache_dir / f"{k}_{spec.parent}.parquet", p, bbox)
+    if _clip_parent(paths, cache_dir, spec, bbox):
         return paths
     to_bng = Transformer.from_crs(4326, 27700, always_xy=True).transform
     tr = lambda g: shapely.transform(g, lambda xy: np.column_stack(to_bng(xy[:, 0], xy[:, 1])))
@@ -575,8 +603,8 @@ def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, nam
     out = cache_dir / f"crossing_culverts_{name}.parquet"
     if out.exists():
         return out
-    if spec is not None and spec.parent:
-        return _clip(cache_dir / f"crossing_culverts_{spec.parent}.parquet", out, bbox)
+    if _clip_parent({"crossing_culverts": out}, cache_dir, spec, bbox):
+        return out
     net = network_extracts(cache_dir, bbox, name, spec)
     ex = extracts(cache_dir, bbox, name, spec)
     roads = gpd.read_parquet(net["roads"])
@@ -626,6 +654,13 @@ def crossing_culverts(cache_dir: Path, rivers_gpkg: Path, bbox=ENGLAND_BBOX, nam
     log.info("crossing culverts: %d (of %d crossings; %d already have a culvert or bridge)",
              int(keep.sum()), len(pt), int(near.sum()))
     return out
+
+
+def crossing_files(cache_dir: Path) -> list[Path]:
+    """Where :func:`all_crossing_culverts` writes the crossing culverts of the region whose
+    run ``cache_dir`` (``<workdir>/refine``) belongs to."""
+    return [Path(cache_dir) / f"crossing_culverts_{e.name}.parquet"
+            for e in region_of(Path(cache_dir).parent).extracts]
 
 
 def all_crossing_culverts(cache_dir: Path, rivers_gpkg: Path) -> list[Path]:

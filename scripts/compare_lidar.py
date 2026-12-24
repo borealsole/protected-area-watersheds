@@ -41,6 +41,7 @@ def river_crossings(boundary, rivers) -> int:
 
 
 def main() -> None:
+    """Retrace the ten test sites at 1 m and compare them with their 50 m watersheds."""
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir", type=Path)
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))

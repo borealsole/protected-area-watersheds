@@ -163,6 +163,8 @@ def add_floodplain_fields(workdir: Path, outdir: Path) -> None:
 
 def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                   workers: int = 4) -> dict[str, Path]:
+    """Assemble the 1 m layers: join each site's pieces to its 50 m base (:func:`.refine.assemble`), simplify, add
+    the fields and metadata and write one GeoParquet file per designation to ``outdir``."""
     from .regions import region_of
 
     workdir, outdir = Path(workdir), Path(outdir)
@@ -292,6 +294,8 @@ def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = Fal
 
 
 def main(argv=None) -> None:
+    """Command line: ``python -m protected_area_watersheds.publish gpkg`` writes GeoPackage copies of the layers;
+    ``floodplain-fields`` updates their fields on flooding rivers."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.publish",

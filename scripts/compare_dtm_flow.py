@@ -48,6 +48,7 @@ BURN_DEPTH = 5.0
 
 
 def river_mask(workdir: Path, window, shape, transform) -> np.ndarray:
+    """OS Open Rivers, without canals, as a 1 m mask of the window."""
     gpkg = next(workdir.glob("raw/**/oprvrs_gb.gpkg"))
     df = pyogrio.read_dataframe(gpkg, layer="watercourse_link", columns=["form"],
                                 where="form <> 'canal'", bbox=window)
@@ -70,6 +71,7 @@ def site_stats(ctx, ref, other):
 
 
 def main() -> None:
+    """Condition the DTM in each variant, label the test window and compare it with the EA flow grid."""
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir", type=Path)
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))

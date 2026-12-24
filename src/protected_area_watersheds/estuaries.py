@@ -44,6 +44,8 @@ EA_TRAC_URL = (
 
 @dataclass(frozen=True)
 class WfsLayer:
+    """A layer of a Web Feature Service: its short name, title, service URL, type name and catalogue page."""
+
     key: str
     title: str
     url: str
@@ -96,6 +98,7 @@ def sources_text(files: dict[str, Path]) -> str:
 
 
 def _retrieved(path: Path) -> str:
+    """When a file was downloaded: from its ``.retrieved`` side file, or the time inside a GeoJSON."""
     path = Path(path)
     side = path.with_suffix(path.suffix + ".retrieved")
     if side.exists():

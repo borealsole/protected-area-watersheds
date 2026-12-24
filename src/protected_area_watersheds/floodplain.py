@@ -180,6 +180,8 @@ def _get(session, source, box, page: int = 1000) -> gpd.GeoDataFrame:
 
 
 def _zones(session, region: str, box) -> gpd.GeoDataFrame:
+    """River flood zones inside ``box``: Flood Zone 3 in England and Wales, the medium likelihood extent in
+    Scotland, without those flooded from the sea alone."""
     d = _get(session, {"england": EA_ZONES, "wales": NRW_ZONES, "scotland": SEPA_ZONES}[region], box)
     zone = d["flood_zone"] if "flood_zone" in d else d["risk"] if "risk" in d else pd.Series("3", index=d.index)
     keep = zone.astype(str).str.contains("3")
@@ -237,6 +239,7 @@ def _around(what, region: str, sites: np.ndarray, margin: float, cache: Path, ne
     session = requests.Session()
 
     def one(b):
+        """The features of one box, read from the cache or downloaded into it."""
         f = cache / ("_".join(map(str, b)) + ".parquet")
         if not f.exists():
             what(session, region, b).to_parquet(f.with_suffix(".part"))
@@ -444,6 +447,7 @@ def new_land(line, watershed, grid: dict, work: dict) -> tuple[float, float, boo
     seeds = seeds[seeds >= 0]
 
     def trace(block):
+        """Land cells upstream of ``seeds`` on the 50 m routing grid, stopping at ``block``."""
         n = upstream_cells(grid["route"], grid["nr"], grid["nc"], seeds, work["visited"], work["queue"], block)
         cells = work["queue"][:n].astype(np.int64)
         return cells[(grid["sea"][cells] == 0) & (grid["d8"][cells] != NODATA)]
@@ -464,6 +468,7 @@ _F: dict = {}
 
 
 def _passing_site(i: int):
+    """Pool task: the rivers that pass site ``i`` (see :func:`passing`)."""
     return i, passing(_F["sites"][i], _F["sheds"][i], _F["rivers"], _F["grid"])
 
 
@@ -572,6 +577,8 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
 
 
 def main(argv=None) -> None:
+    """Command line: ``python -m protected_area_watersheds.floodplain`` finds the rivers that flood sites from
+    beside them."""
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.floodplain",
                                  description="Find the rivers beside floodplain sites that flood them.")
     ap.add_argument("--workdir", type=Path, default=Path("work"))

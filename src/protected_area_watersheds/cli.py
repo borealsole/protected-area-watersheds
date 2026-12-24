@@ -10,6 +10,7 @@ from .sources import SITE_DATASETS
 
 
 def main(argv=None) -> None:
+    """Command line of the 50 m stage: read the options into a :class:`.pipeline.Config` and run it."""
     p = argparse.ArgumentParser(
         prog="protected-area-watersheds",
         description=(

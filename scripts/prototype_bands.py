@@ -42,6 +42,7 @@ log = logging.getLogger("prototype_bands")
 
 
 def load_sites(workdir: Path, window) -> gpd.GeoDataFrame:
+    """The protected sites that meet the window, dissolved by code (at most 64, one per label bit)."""
     x0, y0, x1, y1 = window
     parts = []
     for des in ("spa", "sac", "ramsar", "sssi"):
@@ -56,6 +57,7 @@ def load_sites(workdir: Path, window) -> gpd.GeoDataFrame:
 
 
 def signatures(dirs, bits, nrows, ncols):
+    """For every cell, the set of sites its flow path crosses, one bit per site."""
     n = dirs.size
     out = np.zeros(n, np.uint64)
     label_paths(dirs, nrows, ncols, np.ones(n, np.uint8), np.zeros(n, np.uint64),
@@ -64,6 +66,7 @@ def signatures(dirs, bits, nrows, ncols):
 
 
 def dilate(mask: np.ndarray, k: int) -> np.ndarray:
+    """Grow a mask by ``k`` cells."""
     out = mask.copy()
     for _ in range(k):
         m = out.copy()
@@ -89,6 +92,7 @@ def changes(sig: np.ndarray) -> np.ndarray:
 
 
 def tiles_touched(mask2d: np.ndarray, size: int) -> int:
+    """How many ``size`` x ``size`` tiles hold any cell of the mask."""
     nr, nc = mask2d.shape
     return int(mask2d.reshape(nr // size, size, nc // size, size).any(axis=(1, 3)).sum())
 
@@ -157,6 +161,7 @@ def setup(W: Path, outputs: Path, window=WINDOW) -> dict:
 
 
 def area(lab, k):
+    """Number of cells whose label holds site ``k``."""
     return int(((lab & np.uint64(1 << k)) != 0).sum())
 
 
@@ -212,6 +217,7 @@ def run_bands(ctx: dict, dirs1: np.ndarray, bands=BANDS_M):
 
 
 def main() -> None:
+    """Label the test window by the band method and check it against a full 1 m labelling."""
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir", type=Path)
     ap.add_argument("--outputs", type=Path, default=Path("outputs"))

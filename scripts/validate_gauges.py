@@ -21,6 +21,7 @@ YMAX, CELL, SEARCH = 700_000, 50, 20  # grid top, cell size, snap radius (cells)
 
 
 def main(workdir: str) -> None:
+    """Print the modelled and published catchment area of each gauge."""
     acc = np.load(sorted(glob.glob(f"{workdir}/acc_*.npy"))[-1], mmap_mode="r")
     print(f"{'Gauge':22s} {'modelled km2':>12s} {'NRFA km2':>9s} {'ratio':>6s}")
     for name, (x, y, area) in GAUGES.items():

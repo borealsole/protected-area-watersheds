@@ -23,6 +23,7 @@ TOL = 2.5  # m: boundaries are simplified at 2 m
 
 
 def runs(geom, min_seg=50.0):
+    """The stretches of a boundary, each a segment of at least ``min_seg`` metres, that lie on a tile edge."""
     segs = []
     for poly in shapely.get_parts(geom):
         for ring in [poly.exterior, *poly.interiors]:
@@ -37,6 +38,8 @@ def runs(geom, min_seg=50.0):
 
 
 def main(outdir, base50, min_m=50.0):
+    """List the 1 m watersheds with at least ``min_m`` metres of boundary on tile edges that is not on their 50 m
+    boundary too."""
     rows, geoms = [], []
     for layer in ("spa", "sac", "ramsar", "sssi"):
         pub = gpd.read_parquet(Path(outdir) / f"{layer}_watersheds.parquet")

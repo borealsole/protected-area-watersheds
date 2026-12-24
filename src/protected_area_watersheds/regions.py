@@ -4,12 +4,14 @@ Each country is a separate run with its own work directory and outputs.  A regio
 the extent of the 50 m grid (every catchment draining to the country's sites must lie
 inside it), the culvert, bridge and road extracts used by the 1 m refinement, and the
 protected-site layers (:data:`.sources.REGION_SITE_DATASETS`).  The work directory of a
-run records its region in ``region.json``; a directory without one is England's.
+run records its region, and the extent it covers, in ``region.json``; a directory without
+one is England's.  A run may cover part of a region (``--bounds``), to try the whole
+pipeline on a small area: its culvert, bridge and road extracts are then cut to that extent.
 """
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 
@@ -17,9 +19,10 @@ from pathlib import Path
 class Extract:
     """Culvert, bridge and road data for a box (see :func:`.culverts.extracts`).
 
-    ``parent``: clip from that extract's files instead of fetching (they must be in the same
-    cache directory).  ``points``: the culvert points to use, ``"ro"`` (EA River Obstacles)
-    or ``"sepa"`` (SEPA's obstacles to fish passage, every culvert in Scotland)."""
+    ``bbox``: the box (BNG m).  ``name``: the suffix of its files.  ``parent``: if that
+    extract's files are in the same cache directory, clip from them instead of fetching.
+    ``points``: the culvert points to use, ``"ro"`` (EA River Obstacles) or ``"sepa"``
+    (SEPA's obstacles to fish passage, every culvert in Scotland)."""
 
     bbox: tuple[int, int, int, int]
     name: str
@@ -38,6 +41,8 @@ SCOTLAND_SOUTH_BBOX = (0, 480000, 490000, 658000)
 
 @dataclass(frozen=True)
 class Region:
+    """A country as processed: its key, name, grid extent and culvert and road extracts."""
+
     key: str
     name: str
     # extent of the 50 m grid (BNG m; multiples of the 5 km tile)
@@ -60,21 +65,42 @@ REGIONS: dict[str, Region] = {r.key: r for r in [
 ]}
 
 
-def write_region(workdir: Path, key: str) -> Region:
-    """Record that ``workdir`` holds the run of region ``key``."""
-    region = REGIONS[key]
+def _within(region: Region, bounds) -> Region:
+    """``region`` limited to ``bounds``: the extent of the grid and of every extract (those
+    outside it are dropped)."""
+    bounds = tuple(int(v) for v in bounds)
+    if bounds == region.bounds:
+        return region
+    x0, y0, x1, y1 = bounds
+    ex = []
+    for e in region.extracts:
+        b = (max(e.bbox[0], x0), max(e.bbox[1], y0), min(e.bbox[2], x1), min(e.bbox[3], y1))
+        if b[0] < b[2] and b[1] < b[3]:
+            ex.append(replace(e, bbox=b))
+    return replace(region, bounds=bounds, extracts=tuple(ex))
+
+
+def write_region(workdir: Path, key: str, bounds=None) -> Region:
+    """Record that ``workdir`` holds the run of region ``key``, over ``bounds`` (BNG m) if
+    given.  Raises if it already holds a run of another region or extent."""
+    region = _within(REGIONS[key], bounds) if bounds is not None else REGIONS[key]
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     path = workdir / "region.json"
-    if path.exists() and json.loads(path.read_text())["key"] != key:
-        raise RuntimeError(f"{workdir} holds another region's run")
+    if path.exists():
+        old = region_of(workdir)
+        if (old.key, old.bounds) != (region.key, region.bounds):
+            raise RuntimeError(f"{workdir} holds another run ({old.key}, {old.bounds}); "
+                               "use another --workdir")
     path.write_text(json.dumps(asdict(region)))
     return region
 
 
 def region_of(workdir: Path) -> Region:
-    """The region of the run in ``workdir`` (England if it has no ``region.json``)."""
+    """The region of the run in ``workdir`` (England if it has no ``region.json``), limited to
+    the extent the run covers."""
     path = Path(workdir) / "region.json"
     if not path.exists():
         return REGIONS["england"]
-    return REGIONS[json.loads(path.read_text())["key"]]
+    d = json.loads(path.read_text())
+    return _within(REGIONS[d["key"]], d.get("bounds", REGIONS[d["key"]].bounds))

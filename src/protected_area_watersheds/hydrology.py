@@ -29,6 +29,7 @@ NODATA = np.uint8(255)
 
 @njit(cache=True, inline="always")
 def _less(z1, s1, z2, s2):
+    """Heap order: by level, then by order of arrival, so that ties resolve the same way every run."""
     return z1 < z2 or (z1 == z2 and s1 < s2)
 
 

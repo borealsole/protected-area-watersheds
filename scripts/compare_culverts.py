@@ -65,6 +65,7 @@ def near(a: gpd.GeoSeries, b: gpd.GeoSeries, d: float) -> pd.Series:
 
 
 def main() -> None:
+    """Count the crossings of each source in the five test windows and compare their coverage."""
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir", type=Path)
     args = ap.parse_args()
