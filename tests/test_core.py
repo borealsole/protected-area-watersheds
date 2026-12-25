@@ -1,4 +1,9 @@
+"""Unit tests: each builds a small terrain, network or run by hand and checks one rule of the method."""
+
+from pathlib import Path
+
 import numpy as np
+import pytest
 import shapely
 from shapely.geometry import LineString, box
 
@@ -1080,3 +1085,241 @@ def test_large_boxes_are_split_without_gaps():
     assert _split((0, 0, 4000, 5000)) == [(0, 0, 4000, 5000)]
     got = _split((10, 20, 12010, 5021))
     assert len(got) == 6 and shapely.union_all(shapely.box(*np.array(got).T)).equals(shapely.box(10, 20, 12010, 5021))
+
+
+def test_region_file_keeps_the_extent_of_a_small_run(tmp_path):
+    from protected_area_watersheds.regions import REGIONS, region_of, write_region
+
+    box = (0, 20_000, 165_000, 45_000)
+    write_region(tmp_path, "england", box)
+    r = region_of(tmp_path)
+    assert (r.key, r.bounds) == ("england", box)
+    assert [e.name for e in r.extracts] == ["england"]  # the northern extract lies outside
+    write_region(tmp_path, "england", box)  # the same run again is fine
+    with pytest.raises(RuntimeError):
+        write_region(tmp_path, "england", REGIONS["england"].bounds)
+    with pytest.raises(RuntimeError):
+        write_region(tmp_path, "wales", box)
+
+
+def test_sites_are_chosen_apart_from_the_extent(tmp_path):
+    from protected_area_watersheds.regions import REGIONS, region_of, write_region
+
+    grid, box = (0, 0, 250_000, 100_000), (0, 20_000, 165_000, 45_000)
+    assert REGIONS["england"].box() is None  # every site
+    assert write_region(tmp_path / "a", "england", grid).box() == grid
+    write_region(tmp_path / "b", "england", grid, box)
+    r = region_of(tmp_path / "b")
+    assert (r.bounds, r.box()) == (grid, box)
+    with pytest.raises(RuntimeError):  # a run of other sites needs its own directory
+        write_region(tmp_path / "b", "england", grid)
+    write_region(tmp_path / "c", "england", None, box)  # the whole grid, a few sites
+    assert (region_of(tmp_path / "c").bounds, region_of(tmp_path / "c").box()) == (REGIONS["england"].bounds, box)
+
+
+def test_prune_with_nothing_cut_off(tmp_path, monkeypatch):
+    import geopandas as gpd
+
+    from protected_area_watersheds import stranded
+
+    cols = ["layer", "site_code", "site_name", "site", "watershed_area_km2", "block_km2", "gap_cells", "meets"]
+    none = gpd.GeoDataFrame({c: [] for c in cols}, geometry=[], crs=27700)
+    monkeypatch.setattr(stranded, "scan", lambda *a, **k: none)
+    (tmp_path / "refine").mkdir()
+    assert len(stranded.prune(tmp_path, tmp_path)) == 0
+    assert not (tmp_path / "refine" / "rebase.parquet").exists()  # nothing was written
+    stranded.main(["prune", "--workdir", str(tmp_path), "--outdir", str(tmp_path)])  # and nothing to print
+
+
+def test_no_flood_maps_are_read_without_sites(tmp_path):
+    from protected_area_watersheds import floodplain
+
+    def never(*a):
+        """A download that must not happen."""
+        raise AssertionError
+
+    got = floodplain._around(never, "england", np.array([], object), 50, tmp_path / "zones")
+    assert len(got) == 0 and len(got[got.wet]) == 0 and len(got.geometry) == 0
+
+
+def test_road_density_counts_only_the_regions_own_extracts(tmp_path):
+    import geopandas as gpd
+
+    from protected_area_watersheds import refine
+    from protected_area_watersheds.regions import region_of, write_region
+
+    write_region(tmp_path, "england", (0, 20_000, 165_000, 45_000))
+    (tmp_path / "refine").mkdir()
+    road = gpd.GeoDataFrame({"class": ["residential"], "subtype": ["road"]}, crs=27700,
+                            geometry=[shapely.LineString([(100_000, 30_000), (101_000, 30_000)])])
+    name = region_of(tmp_path).extracts[0].name
+    road.to_parquet(tmp_path / "refine" / f"roads_{name}.parquet")
+    once = np.load(refine.road_density(tmp_path)).copy()
+    (tmp_path / "refine" / "road_density_100m.npy").unlink()
+    road.to_parquet(tmp_path / "refine" / "roads_south.parquet")  # a file another extract was clipped from
+    assert once.max() > 0
+    np.testing.assert_array_equal(np.load(refine.road_density(tmp_path)), once)
+
+
+def test_workflow_resumes_retries_and_skips(tmp_path, monkeypatch):
+    import json
+    import pickle
+
+    from protected_area_watersheds import workflow as wf
+
+    o = wf.Options("england", tmp_path / "w", tmp_path / "out", (0, 20_000, 165_000, 45_000), rounds=2)
+    ed = o.workdir / "refine" / "exact"
+    calls, fail = [], {"start": 1}
+
+    def fake(cmd):
+        """Stand in for a step's process: write what the real one leaves behind."""
+        module, args = cmd[2].rsplit(".", 1)[1], cmd[3:]
+        calls.append((module, args[0]))
+        code = 0
+        if fail.get(args[0], 0):
+            fail[args[0]] -= 1
+            code = 1
+        elif args[0] in ("start", "start-rebase", "exact-plan"):
+            ed.mkdir(parents=True, exist_ok=True)
+            k = len(list(ed.glob("plan*.pkl"))) + 1
+            windows = {} if args[0] == "exact-plan" else {(1, k): {}}  # nothing left to catch up
+            (ed / f"plan{k}.pkl").write_bytes(pickle.dumps({"tag": k, "windows": windows}))
+        elif args[0] == "exact-run":
+            path, plan = wf._plan(o.workdir)
+            done = ed / path.stem.replace("plan", "done")
+            done.mkdir(exist_ok=True)
+            for x, y in plan["windows"]:
+                (done / f"{x}_{y}.json").write_text("{}")
+        elif module == "floodplain":
+            import pandas as pd
+
+            pd.DataFrame({"site": []}).to_parquet(o.workdir / "refine" / "floodplain_rivers.parquet")
+        return type("R", (), {"returncode": code})()
+
+    monkeypatch.setattr(wf.subprocess, "run", fake)
+    monkeypatch.setattr(wf.time, "sleep", lambda s: None)
+    wf.run(o, until="join-first")
+    assert calls == [("cli", "--region"), ("refine", "start"), ("refine", "start"),  # one retry
+                     ("refine", "exact-run"), ("refine", "exact-join")]
+    calls.clear()
+    wf.run(o)
+    did = [a for _, a in calls]
+    assert did[0] == "start-rebase"  # finished steps are not repeated
+    assert did.count("exact-plan") == 1  # an empty catch-up round ends the rounds
+    assert "exact-floodplain" not in did  # no river to add
+    assert did[-2:] == ["record", "layers"]
+    marks = {p.stem: json.loads(p.read_text())["skipped"] for p in (o.workdir / "steps").glob("*.json")}
+    assert set(marks) == {s.name for s in wf.steps(o)}
+    assert marks["label-1"] and marks["plan-2"] and marks["flood-plan"] and not marks["label-rebase"]
+    calls.clear()
+    wf.run(o)
+    assert calls == []
+    with pytest.raises(RuntimeError):  # another extent needs its own work directory
+        from protected_area_watersheds.regions import write_region
+
+        write_region(o.workdir, "england", o.bounds)
+        wf.run(wf.Options("england", o.workdir, o.outdir))
+
+
+def test_provenance_ignores_feature_order_and_finds_changes(tmp_path):
+    from protected_area_watersheds import provenance as pv
+
+    a = [{"id": 1, "properties": {"c": "A"}, "geometry": None}, {"id": 2, "properties": {"c": "B"}, "geometry": None}]
+    b = [{"id": 9, "properties": {"c": "B"}, "geometry": None}, {"id": 8, "properties": {"c": "A"}, "geometry": None}]
+    assert pv._features_sha256(a) == pv._features_sha256(b)
+    assert pv._features_sha256(a) != pv._features_sha256(a[:1])
+    rec = {"region": "wales", "bounds": [0, 0, 1, 1], "overture_release": "r", "lidar_1m": {},
+           "software": {"numpy": "1"}, "inputs": {"x": {"sha256": "1", "bytes": 1}, "y": {"sha256": "2", "bytes": 1}}}
+    new = {**rec, "software": {"numpy": "2"}, "inputs": {"x": {"sha256": "1", "bytes": 1}, "z": {"sha256": "2", "bytes": 1}}}
+    assert pv.compare(rec, rec) == []
+    assert [n for n, _ in pv.compare(rec, new)] == ["y", "z", "numpy"]
+
+
+def test_check_finds_faults_and_compares_layers(tmp_path):
+    import shutil
+
+    import geopandas as gpd
+
+    from protected_area_watersheds import check
+
+    src = Path(__file__).resolve().parents[1] / "outputs" / "ramsar_watersheds.parquet"
+    if not src.exists():
+        pytest.skip("published layers not in this checkout")
+    good = check.check_layer(src)
+    assert all(good.values()), good
+    for d in ("a", "b"):
+        (tmp_path / d).mkdir()
+        for k in check.LAYERS:
+            shutil.copy(src, tmp_path / d / f"{k}_watersheds.parquet")
+    g = gpd.read_parquet(src)
+    g.loc[0, "geometry"] = g.geometry[0].buffer(-200)
+    g = g.drop(index=1)
+    g.loc[len(g) + 1] = g.iloc[1]  # a site twice
+    g.to_parquet(tmp_path / "b" / "ramsar_watersheds.parquet")
+    bad = [k for k, v in check.check_layer(tmp_path / "b" / "ramsar_watersheds.parquet").items() if not v]
+    assert "has each site once" in bad and "names its sources and licence" in bad
+    assert "gives the area of each watershed" in bad
+    g.drop_duplicates("site_code").to_parquet(tmp_path / "b" / "ramsar_watersheds.parquet")
+    t = check.compare(tmp_path / "a", tmp_path / "b")
+    r = t[t.layer == "ramsar"].status.value_counts().to_dict()
+    assert r["differs"] == 1 and r["only in first"] == 1
+    assert (t[t.layer == "sac"].status == "same").all()
+
+
+def test_share_links_only_files_that_cover_the_new_run(tmp_path):
+    """The culvert and road files of a run of a small area are cut to that area, so a larger run
+    must fetch its own; the national downloads are always shared."""
+    from protected_area_watersheds import workflow as wf
+    from protected_area_watersheds.regions import part_of, write_region
+
+    small, wide = (0, 20000, 165000, 45000), (0, 0, 250000, 100000)
+
+    def run(name, *region):
+        """A work directory holding the shareable files of a finished run."""
+        d = tmp_path / name
+        write_region(d, *region)
+        for f in ("raw/terr50_gagg_gb.zip", "refine/osm_canals_gb.parquet", "refine/osm_culverts_england.parquet",
+                  "refine/roads_england.parquet", "refine/roads_north.parquet"):
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            (d / f).touch()
+        return d
+
+    def linked(src, name, *region):
+        """The files that a new run of ``region`` links from ``src``."""
+        d = tmp_path / name
+        wf.share(src, d, part_of(*region))
+        return {p.name for p in d.rglob("*") if p.is_symlink()}
+
+    national = {"terr50_gagg_gb.zip", "osm_canals_gb.parquet"}
+    south = {"osm_culverts_england.parquet", "roads_england.parquet"}
+    part, full = run("part", "england", small), run("full", "england")
+    assert linked(part, "a", "england", wide) == national
+    assert linked(part, "b", "england") == national
+    assert linked(part, "c", "england", small) == national | south
+    assert linked(full, "d", "england", wide) == national | south
+    assert linked(full, "e", "wales") == national | south
+    # Scotland cuts its southern files from England's, so it needs those of the whole of England
+    assert linked(full, "f", "scotland") == national | south | {"roads_north.parquet"}
+    assert linked(part, "g", "scotland") == national
+
+
+def test_a_layer_without_sites_keeps_the_field_types():
+    """A small area may hold no Ramsar site: the empty layer must not turn the whole numbers of
+    the others into decimals when the four are joined."""
+    import geopandas as gpd
+    import pandas as pd
+
+    from protected_area_watersheds.pipeline import _typed
+
+    def layer(n):
+        """A 50 m layer of ``n`` sites, as the pipeline builds it."""
+        return _typed(gpd.GeoDataFrame({
+            "designation": "SSSI", "site_code": [str(i) for i in range(n)], "ne_url": ["u"] * n,
+            "site_area_ha": [1.5] * n, "site_cells": [6] * n, "clipped_cells": [0] * n, "estuaries": [""] * n,
+            "watershed_cells": [9] * n, "via_sea": [False] * n, "watershed_area_km2": [0.1] * n},
+            geometry=[box(0, 0, 1, 1)] * n, crs=27700))
+
+    some, none = layer(3), layer(0)
+    assert (some.drop(columns="geometry").dtypes == none.drop(columns="geometry").dtypes).all()
+    both = pd.concat([some, none], ignore_index=True)
+    assert (both.dtypes == some.dtypes).all()

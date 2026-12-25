@@ -1,0 +1,260 @@
+{
+ "note": "Recorded from the work directory of the run that made these layers, after it finished: the inputs are the files that it read, and the software is that of the environment on 24 December 2026.",
+ "region": "scotland",
+ "bounds": [
+  0,
+  480000,
+  490000,
+  1230000
+ ],
+ "overture_release": "2026-11-18.0",
+ "recorded": "2026-12-24T21:15:03Z",
+ "software": {
+  "protected-area-watersheds": "0.1.0",
+  "commit": "ea9751da94f551eb7186f5ca31d0c739d471214b",
+  "python": "3.13.18",
+  "platform": "Linux-6.18.44-fc-v5705-x86_64-with-glibc2.39",
+  "numpy": "2.5.3",
+  "numba": "0.68.1",
+  "rasterio": "1.5.2",
+  "shapely": "2.2.0",
+  "geopandas": "1.2.1",
+  "pandas": "3.0.5",
+  "pyogrio": "0.13.0",
+  "pyproj": "3.8.0",
+  "pyarrow": "26.0.1",
+  "requests": "2.34.2"
+ },
+ "inputs": {
+  "raw/terr50_gagg_gb.zip": {
+   "source": "OS Terrain 50, https://api.os.uk/downloads/v1/products/Terrain50/downloads",
+   "bytes": 161706566,
+   "sha256": "d03e91d3adcf5927b2f2e2ef0d7b6ccf18a2e63728d6ebef83c6c9aa2a3c64a7",
+   "newest_member": "2026-06-02",
+   "retrieved": "2026-12-04T13:35:15Z"
+  },
+  "raw/oprvrs_gpkg_gb.zip": {
+   "source": "OS Open Rivers, https://api.os.uk/downloads/v1/products/OpenRivers/downloads",
+   "bytes": 52461242,
+   "sha256": "abc676f979424772a9f52525b6acb30e1ae8ff6baa178e89c72a8a17e4f80678",
+   "newest_member": "2026-10-27",
+   "retrieved": "2026-12-04T13:35:26Z"
+  },
+  "raw/estuaries/WFD_Transitional_and_Coastal_Water_Bodies_Cycle_4_Classification_2025_Full_Resolution.gpkg.zip": {
+   "source": "WFD Transitional and Coastal Water Bodies Cycle 4 Classification 2025 (Full Resolution), https://www.data.gov.uk/dataset/feb8a0c2-e53b-4bde-add2-5d349faffc1f/wfd-transitional-and-coastal-water-bodies-cycle-4-classification-2025-full-resolution",
+   "bytes": 6467983,
+   "sha256": "9a5d3e77e0f7ffa3b772e6357ae66e84695e1e3f15813cc4742758f4a8a963dc",
+   "newest_member": "2026-08-13",
+   "retrieved": "2026-12-07T11:06:45Z"
+  },
+  "raw/estuaries/sepa_wfd_estuaries.geojson": {
+   "source": "Water Framework Directive estuary water bodies, https://map.sepa.org.uk/server/rest/services/Open/Hydrography/MapServer/1",
+   "bytes": 6438235,
+   "features": 48,
+   "sha256_features": "feb0f51b65b9ee5beda4edadf7ca97ad14cfefb61cc4a5599849d19b911b092b",
+   "retrieved": "2026-12-21T08:27:53Z"
+  },
+  "raw/marine/sepa_wfd_coastal.geojson": {
+   "source": "Water Framework Directive coastal water bodies, https://map.sepa.org.uk/server/rest/services/Open/Hydrography/MapServer/2",
+   "bytes": 64010343,
+   "features": 457,
+   "sha256_features": "5d253c73fd1e09cd50922bab71b02e3f1d8863fd6c68564e7d798a7c722590dd",
+   "retrieved": "2026-12-21T08:30:57Z"
+  },
+  "refine/osm_canals_gb.parquet": {
+   "source": "OpenStreetMap canals and waterways on bridges (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 2230192,
+   "rows": 10527,
+   "sha256": "c46fdbd6349b77009b1a2f709930af3c4c722d40ae2bd5d57150966330a29f75",
+   "retrieved": "2026-12-22T13:52:16Z"
+  },
+  "raw/sites/spa.geojson": {
+   "source": "Special Protection Areas (Scotland), NatureScot, https://opendata.nature.scot/datasets/snh::special-protection-areas",
+   "bytes": 80106716,
+   "features": 2477,
+   "sha256_features": "13117975e32d3ae58ec929f4986062e7843c109c51a3028a16bf4c60fe16b6de",
+   "retrieved": "2026-12-21T08:06:23Z"
+  },
+  "raw/sites/sac.geojson": {
+   "source": "Special Areas of Conservation (Scotland), NatureScot, https://opendata.nature.scot/datasets/snh::special-areas-of-conservation",
+   "bytes": 88021831,
+   "features": 2593,
+   "sha256_features": "2cde65f2b5a76c48c63cc454ec721603ed28e7a141a621eaed845320f127ba82",
+   "retrieved": "2026-12-21T08:07:07Z"
+  },
+  "raw/sites/ramsar.geojson": {
+   "source": "Ramsar sites (Scotland), NatureScot, https://opendata.nature.scot/datasets/snh::ramsar-wetlands-of-international-importance",
+   "bytes": 26488169,
+   "features": 2271,
+   "sha256_features": "afbbf14536ee7a4bffd2fc61d1d7226f26974f2e01d27ad35036757f5d26af37",
+   "retrieved": "2026-12-21T08:07:58Z"
+  },
+  "raw/sites/sssi.geojson": {
+   "source": "Sites of Special Scientific Interest (Scotland), NatureScot, https://opendata.nature.scot/datasets/snh::sites-of-special-scientific-interest",
+   "bytes": 127582160,
+   "features": 15877,
+   "sha256_features": "e8f965d529005ab34685e03758d29d003c587670567388977e37351c9d28e00c",
+   "retrieved": "2026-12-21T08:08:57Z"
+  },
+  "refine/ro_culverts_south.parquet": {
+   "source": "culverts: EA River Obstacles, or SEPA obstacles to fish passage in Scotland, https://services3.arcgis.com/Bb8lfThdhugyc4G3/arcgis/rest/services/River_Obstacles_Hub_-_Obstacles_Data_Public_View/FeatureServer/0",
+   "bytes": 104739,
+   "rows": 2621,
+   "sha256": "53e537303211098ebd3f099d6bb89e6b9f4d935ac7511da002d3a503b8e05822",
+   "retrieved": "2026-12-22T01:49:19Z"
+  },
+  "refine/osm_culverts_south.parquet": {
+   "source": "OpenStreetMap culverted waterways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 977033,
+   "rows": 21568,
+   "sha256": "eb755a1bccc5a0a79234e17bd078b24ae940da2d883e707b51f8257d426d4149",
+   "retrieved": "2026-12-22T01:49:19Z"
+  },
+  "refine/osm_bridge_waterways_south.parquet": {
+   "source": "OpenStreetMap waterways under bridges (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 770229,
+   "rows": 11362,
+   "sha256": "e7172c6cce276acc4b6653fde8683c66bf9bd957912d8180b73bafafb60ba1ae",
+   "retrieved": "2026-12-22T01:49:19Z"
+  },
+  "refine/roads_south.parquet": {
+   "source": "OpenStreetMap roads and railways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 94265987,
+   "rows": 742246,
+   "sha256": "34b20aef6fd70da3139b035b41c08acf092f02e46611c0b591d9e2c5290fe7e6",
+   "retrieved": "2026-12-21T09:01:44Z"
+  },
+  "refine/waterways_south.parquet": {
+   "source": "OpenStreetMap waterways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 36183189,
+   "rows": 92052,
+   "sha256": "7be4122df26b984ded5bb9006a7cfeb9a8888243fbfd4b8e652b760d74dec2cc",
+   "retrieved": "2026-12-21T09:01:58Z"
+  },
+  "refine/crossing_culverts_south.parquet": {
+   "source": "crossings of watercourses with roads and railways (derived from the files above and OS Open Rivers)",
+   "bytes": 1788923,
+   "rows": 26921,
+   "sha256": "7eaa729d65fe0f2428d2fd294e545512fc893acb0a0bae186e66cbca1b266066",
+   "retrieved": "2026-12-21T09:01:59Z"
+  },
+  "refine/ro_culverts_north.parquet": {
+   "source": "culverts: EA River Obstacles, or SEPA obstacles to fish passage in Scotland, https://services3.arcgis.com/Bb8lfThdhugyc4G3/arcgis/rest/services/River_Obstacles_Hub_-_Obstacles_Data_Public_View/FeatureServer/0",
+   "bytes": 9534,
+   "rows": 0,
+   "sha256": "d8f111dcc5a71f1328413bf7dbca5c541932521c8e7acb3d1033d8fec3079404",
+   "retrieved": "2026-12-14T07:19:14Z"
+  },
+  "refine/osm_culverts_north.parquet": {
+   "source": "OpenStreetMap culverted waterways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 211977,
+   "rows": 3428,
+   "sha256": "28cea64e07edbf24cf2bd6931bdd86c187d3987c738816cff88f5755ab79b01c",
+   "retrieved": "2026-12-14T07:19:19Z"
+  },
+  "refine/osm_bridge_waterways_north.parquet": {
+   "source": "OpenStreetMap waterways under bridges (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 197829,
+   "rows": 3194,
+   "sha256": "36302120087775ec05d7113bf062e4cd14a2a17aae64d26cca33e71c5ccc23b0",
+   "retrieved": "2026-12-14T07:19:36Z"
+  },
+  "refine/roads_north.parquet": {
+   "source": "OpenStreetMap roads and railways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 26081858,
+   "rows": 276155,
+   "sha256": "ab52eba1b13880d27e26e7c2ab3f96fa214f07ae4afe31c33c019834bc72c7cd",
+   "retrieved": "2026-12-16T09:28:17Z"
+  },
+  "refine/waterways_north.parquet": {
+   "source": "OpenStreetMap waterways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 6308601,
+   "rows": 13855,
+   "sha256": "6d3c207b588c833ff1dc24996440ee819e5e2a6b936a1923ee0fd62b911d2955",
+   "retrieved": "2026-12-16T09:28:21Z"
+  },
+  "refine/crossing_culverts_north.parquet": {
+   "source": "crossings of watercourses with roads and railways (derived from the files above and OS Open Rivers)",
+   "bytes": 389211,
+   "rows": 6802,
+   "sha256": "0de5c5d66858d5e1617261ebfadb9c15a0fdfe9315a6f095913f68fe43cbfb66",
+   "retrieved": "2026-12-16T09:28:22Z"
+  },
+  "refine/ro_culverts_scotland.parquet": {
+   "source": "culverts: EA River Obstacles, or SEPA obstacles to fish passage in Scotland, https://map.sepa.org.uk/server/rest/services/Open/Hydrography/MapServer/5",
+   "bytes": 22886,
+   "rows": 521,
+   "sha256": "a58f08cd5df9f7e90e98cdf657211b16c861e2b6310b17452ef4575da43d5353",
+   "retrieved": "2026-12-21T09:02:32Z"
+  },
+  "refine/osm_culverts_scotland.parquet": {
+   "source": "OpenStreetMap culverted waterways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 576484,
+   "rows": 12695,
+   "sha256": "41657acc1ef2191bb32c73b24721d32689831eac9b48563bc9632f5244d3549e",
+   "retrieved": "2026-12-21T09:02:37Z"
+  },
+  "refine/osm_bridge_waterways_scotland.parquet": {
+   "source": "OpenStreetMap waterways under bridges (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 405643,
+   "rows": 6510,
+   "sha256": "99dc8972c9575b163c6e8b8b54ebe1d5c03bccba680c04170a3de8d4124d1142",
+   "retrieved": "2026-12-21T09:03:18Z"
+  },
+  "refine/roads_scotland.parquet": {
+   "source": "OpenStreetMap roads and railways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 52553474,
+   "rows": 346761,
+   "sha256": "13436cd5753d095060628e70a5638cbcb4a09b7979ade1bb27d79e2a580ddf6c",
+   "retrieved": "2026-12-21T09:02:23Z"
+  },
+  "refine/waterways_scotland.parquet": {
+   "source": "OpenStreetMap waterways (Overture Maps release 2026-11-18.0, s3://overturemaps-us-west-2/release/2026-11-18.0/)",
+   "bytes": 55552213,
+   "rows": 100400,
+   "sha256": "646e000a4aa9cac59dc3900ae0594797c4a0ca41b72a57e23ffd5bfc4c235db2",
+   "retrieved": "2026-12-21T09:02:30Z"
+  },
+  "refine/crossing_culverts_scotland.parquet": {
+   "source": "crossings of watercourses with roads and railways (derived from the files above and OS Open Rivers)",
+   "bytes": 1627652,
+   "rows": 27117,
+   "sha256": "2bcdd1129369cc817eb00fa695b6a8aa9f6b86da94fa4d3be2fee8d2d11b476f",
+   "retrieved": "2026-12-21T09:03:25Z"
+  },
+  "dtm_sources/scotland_dtm_tiles_HP_HQ_HR_HT_HU_HV_HW_HX_HY_HZ_NA_NB_NC_ND_NF_NG_NH_NJ_NK_NL_NM_NN_NO_NP_NQ_NR_NS_NT_NU_NW_NX_NY_NZ_OA.parquet": {
+   "source": "Catalogue of the 1 m LIDAR tiles of Scotland (dtm_sources.py)",
+   "bytes": 144801,
+   "rows": 7968,
+   "sha256": "72c1482dd8ab07e8890a1ef09e78b12377a630cd0daff138d6e794ee5495710d",
+   "retrieved": "2026-12-22T01:26:08Z"
+  },
+  "dtm_sources/wales_dtm_tiles.parquet": {
+   "source": "Catalogue of the 1 m LIDAR tiles of Wales (dtm_sources.py)",
+   "bytes": 368381,
+   "rows": 22473,
+   "sha256": "5d180c09056800c2ac3ce53ef886a7300951518479d445fe8cf321905a1b156f",
+   "retrieved": "2026-12-21T08:15:16Z"
+  }
+ },
+ "flood_maps": {
+  "floodzones": {
+   "boxes": 1451,
+   "features": 39106,
+   "retrieved": "2026-12-23"
+  },
+  "habitats": {
+   "boxes": 33,
+   "features": 1020,
+   "retrieved": "2026-12-23 to 2026-12-24"
+  }
+ },
+ "lidar_1m": {
+  "page": "https://environment.data.gov.uk/dataset/13787b9a-26a4-4775-8523-806d13af58fc",
+  "tiles_by_first_source": {
+   "EA LIDAR Composite DTM 2022": 711,
+   "Scottish Public Sector LiDAR DTM": 2297,
+   "EA National LIDAR Programme and survey DTMs": 2
+  }
+ }
+}

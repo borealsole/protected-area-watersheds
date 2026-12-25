@@ -15,6 +15,7 @@
   const PRECISE_ZOOM = 9;
 
   const $ = (id) => document.getElementById(id);
+  // a new element with a class and text (text, never HTML)
   const el = (tag, cls, text) => {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -22,7 +23,9 @@
     return n;
   };
   const dark = window.matchMedia("(prefers-color-scheme: dark)");
+  // a colour of the current theme, from style.css
   const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  // numbers as text: fixed decimals; and areas, with fewer decimals the larger they are
   const nf = (v, dp) => v.toLocaleString("en-GB", { minimumFractionDigits: dp, maximumFractionDigits: dp });
   const fmtKm2 = (v) => nf(v, v < 10 ? 2 : v < 1000 ? 1 : 0);
   const fmtHa = (v) => nf(v, v < 10 ? 2 : v < 1000 ? 1 : 0);
@@ -32,6 +35,7 @@
     layers: [], byId: {}, countries: [], keys: [] };
 
   /* ---------- data ---------- */
+  // read data/index.json into state: the layers, and every site with its attributes by layer and code
   async function loadIndex() {
     const res = await fetch("data/index.json");
     if (!res.ok) throw new Error(`index.json: HTTP ${res.status}`);
@@ -61,11 +65,13 @@
     }
     state.layers = idx.designations;
   }
+  // a designation's colour; whether a layer's country is shown; the designation of a layer
   const colour = (key) => css(`--${key}`);
   const shown = (d) => state.country === "all" || d.country === state.country;
   const keyOf = (id) => state.byId[id].key;
 
   /* ---------- panel: countries ---------- */
+  // the England / Wales / Scotland / All buttons
   function renderCountries() {
     const box = $("countries");
     box.replaceChildren();
@@ -79,12 +85,14 @@
     }
   }
 
+  // bounding box of a country's layers, or of all of them
   function countryExtent(key) {
     const ls = state.layers.filter((d) => key === "all" || d.country === key);
     return ls.reduce((e, d) => [Math.min(e[0], d.extent[0]), Math.min(e[1], d.extent[1]),
       Math.max(e[2], d.extent[2]), Math.max(e[3], d.extent[3])], [180, 90, -180, -90]);
   }
 
+  // show one country or all; the selection is dropped if its country is now hidden
   function setCountry(key, { fit = false } = {}) {
     state.country = key;
     for (const b of $("countries").children) b.setAttribute("aria-pressed", String(b.dataset.key === key));
@@ -95,6 +103,7 @@
   }
 
   /* ---------- panel: tabs ---------- */
+  // the designation buttons, with the number of sites shown for each
   function renderTabs() {
     const tabs = $("tabs");
     tabs.replaceChildren();
@@ -115,10 +124,12 @@
     }
     $("show-all-label").textContent = `${shortOf(state.active)} watersheds`;
   }
+  // a designation's short name, such as SAC
   const shortOf = (key) => state.keys.find((k) => k.key === key).short;
 
   /* ---------- panel: downloads ---------- */
   const fmtBytes = (b) => `${nf(b / 1e6, b < 1e7 ? 1 : 0)} MB`;
+  // the table of files to download, one row per layer
   function renderDownloads() {
     const tbody = $("dl-rows");
     tbody.replaceChildren();
@@ -144,6 +155,7 @@
     }
   }
 
+  // choose the designation drawn on the map
   function setActive(key) {
     state.active = key;
     for (const b of $("tabs").children) b.setAttribute("aria-pressed", String(b.dataset.key === key));
@@ -152,11 +164,13 @@
   }
 
   /* ---------- map ---------- */
+  // a plain background, for when the basemap cannot be reached
   const FALLBACK_STYLE = () => ({
     version: 8, sources: {},
     layers: [{ id: "bg", type: "background", paint: { "background-color": dark.matches ? "#191919" : "#f2f2ee" } }],
   });
 
+  // the basemap of the current theme, or the plain background after 6 seconds
   async function baseStyle() {
     try {
       const ctl = new AbortController();
@@ -172,12 +186,14 @@
   }
 
   let map;
+  // names of the map layers made for one data layer (see addOverlays)
   const layerIds = (k) => ({
     wsHit: `${k}-ws-hit`, wsAll: `${k}-ws-all`, wsSel: `${k}-ws-sel`, wsSelLine: `${k}-ws-sel-line`,
     siteHit: `${k}-site-hit`, site: `${k}-site`, siteLine: `${k}-site-line`, siteSel: `${k}-site-sel`,
   });
   const NONE = ["==", ["get", "c"], "\u0000"];
 
+  // add every data layer to the map, below the basemap's labels; runs again when the theme changes
   function addOverlays() {
     const style = map.getStyle();
     const firstSymbol = (style.layers || []).find((l) => l.type === "symbol");
@@ -218,6 +234,7 @@
     applySelection();
   }
 
+  // draw the active designation of the shown countries, and its watersheds if asked for
   function applyVisibility() {
     if (!map || !map.getLayer(layerIds(state.layers[0].id).site)) return;
     for (const d of state.layers) {
@@ -231,6 +248,7 @@
     }
   }
 
+  // draw the selected site and its watershed
   function applySelection() {
     if (!map || !map.getLayer(layerIds(state.layers[0].id).wsSel)) return;
     for (const d of state.layers) {
@@ -243,6 +261,7 @@
   }
 
   /* ---------- selection ---------- */
+  // select a site (null: none): draw it, move the map to it, describe it and put it in the address
   function select(row, { fit = true, updateHash = true } = {}) {
     state.selected = row;
     if (row) {
@@ -259,8 +278,10 @@
     if (row && window.matchMedia("(max-width: 760px)").matches)
       $("selected").scrollIntoView({ behavior: "smooth", block: "start" });
   }
+  // [west, south, east, north] as MapLibre bounds
   const bboxBounds = (b) => [[b[0], b[1]], [b[2], b[3]]];
 
+  // the small coloured label of a designation
   function badge(id) {
     const d = state.byId[id];
     const b = el("span", "badge", d.short);
@@ -269,6 +290,7 @@
     return b;
   }
 
+  // one figure of the site card
   function statBox(label, value, unit) {
     const box = el("div", "stat");
     const dd = el("dd", null, value);
@@ -283,6 +305,7 @@
     return row.link ? { href: row.link, text: row.linkText } : null;
   }
 
+  // the card of the selected site: its figures, notes on rivers and tidal water, and links
   function renderSelected() {
     const box = $("selected");
     box.replaceChildren();
@@ -360,6 +383,7 @@
   }
 
   /* ---------- "what drains here" ---------- */
+  // list every shown site whose watershed holds the clicked point, smallest watershed first
   function drainsHere(e) {
     const ws = new Map(), inside = new Set();
     const vis = state.layers.filter(shown);
@@ -400,6 +424,7 @@
   }
 
   /* ---------- search ---------- */
+  // search by name or code: matches at the start of a name or word come first; works from the keyboard
   function setupSearch() {
     const input = $("search"), list = $("search-list");
     let items = [], active = -1;
@@ -452,6 +477,7 @@
   }
 
   /* ---------- hover tooltip ---------- */
+  // name the site under the pointer
   function setupHover() {
     const tip = $("tooltip");
     map.on("mousemove", (e) => {
@@ -477,6 +503,7 @@
     return f ? state.byId[f.source].byCode.get(f.properties.c) : null;
   }
 
+  // the site named in the address, if any
   function fromHash() {
     // #<country>/<designation>/<code>; links from before Wales and Scotland were added
     // (#<designation>/<code>) are England's
@@ -486,6 +513,7 @@
     return d && d.byCode.get(decodeURIComponent(m[3]));
   }
 
+  // a message over the map; an empty one hides it
   function showStatus(msg) {
     const s = $("status");
     s.textContent = msg;
@@ -493,6 +521,7 @@
   }
 
   /* ---------- boot ---------- */
+  // load the data, build the panel, then the map
   async function main() {
     showStatus("Loading…");
     const [style] = await Promise.all([baseStyle(), loadIndex()]);

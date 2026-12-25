@@ -51,6 +51,9 @@ SITE_ATTRIBUTION = {"england": NE_ATTRIBUTION, "wales": NRW_ATTRIBUTION, "scotla
 
 @dataclass
 class Config:
+    """The settings of a 50 m run: which country and layers, where to work and write, and the options of the
+    method (river burning, simplification and the rule for water beyond a river mouth)."""
+
     workdir: Path
     outdir: Path
     designations: list[str] = field(default_factory=lambda: list(SITE_DATASETS))
@@ -58,6 +61,8 @@ class Config:
     # all of England plus every Welsh and Scottish catchment that drains into England
     # (the Tweed basin ends near northing 670 km), E 0-700 km and N 0-700 km.
     bounds: tuple[float, float, float, float] | None = None
+    # only the sites inside this box (BNG m); None takes every site inside the domain
+    sites_in: tuple[float, float, float, float] | None = None
     # england, wales or scotland: whose protected sites (and, for Scotland, SEPA's water bodies)
     region: str = "england"
     burn_rivers: bool = True
@@ -122,6 +127,7 @@ def flow_directions(cfg: Config) -> tuple[dict[str, Path], Grid]:
 
 
 def _write_geoparquet(gdf: gpd.GeoDataFrame, path: Path, meta: dict) -> None:
+    """Write a layer as GeoParquet 1.1 with a bounding box per feature, and ``meta`` as file metadata."""
     gdf.to_parquet(path, compression="zstd", schema_version="1.1.0", write_covering_bbox=True)
     table = pq.read_table(path)
     md = dict(table.schema.metadata or {})
@@ -203,20 +209,26 @@ def _write_geopackage(gdf: gpd.GeoDataFrame, path: Path, layer: str, meta: dict)
 
 
 def run(cfg: Config) -> dict[str, Path]:
+    """Run the 50 m stage: download the inputs, condition the terrain and trace every watershed. Returns the layer
+    files written, by designation. Grids are cached in the workdir under a tag of the inputs and settings, so a
+    rerun repeats only what changed."""
     cfg.workdir.mkdir(parents=True, exist_ok=True)
     cfg.outdir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
     region = REGIONS[cfg.region]
     if cfg.bounds is None:
         cfg.bounds = tuple(float(v) for v in region.bounds)
-    if cfg.region != "england" or (cfg.workdir / "region.json").exists():
-        write_region(cfg.workdir, cfg.region)
+    part = write_region(cfg.workdir, cfg.region, cfg.bounds, cfg.sites_in).box()
     datasets = REGION_SITE_DATASETS[cfg.region]
 
     site_files = {k: download_sites(datasets[k], cfg.workdir / "raw" / "sites")
                   for k in cfg.designations}
     retrieved = {k: json.loads(p.read_text())["retrieved"] for k, p in site_files.items()}
     sites = {k: load_sites(p, datasets[k]) for k, p in site_files.items()}
+    if part is not None:
+        box = shapely.box(*part)
+        sites = {k: g[shapely.covers(box, g.geometry.values)].reset_index(drop=True) for k, g in sites.items()}
+        log.info("%s: %d sites inside", part, sum(map(len, sites.values())))
 
     grids, grid = flow_directions(cfg)
     wbs = None
@@ -275,6 +287,7 @@ def run(cfg: Config) -> dict[str, Path]:
             geometry=geoms,
             crs=27700,
         ).sort_values("site_code").reset_index(drop=True)
+        gdf = _typed(gdf)
         meta = {
             "title": f"Watersheds of {ds.plural} in {region.name}",
             "description": (
@@ -298,6 +311,7 @@ def run(cfg: Config) -> dict[str, Path]:
             "processing": json.dumps(
                 {"package": f"protected-area-watersheds {__version__}",
                  "region": cfg.region, "cellsize_m": grid.cellsize, "bounds": cfg.bounds,
+                 **({"sites_in": cfg.sites_in} if cfg.sites_in else {}),
                  "burn_rivers": cfg.burn_rivers, "burn_depth_m": cfg.burn_depth,
                  "plume": cfg.plume, "plume_m": cfg.plume_m, "reach_m": cfg.reach_m,
                  "near_m": seaward.NEAR_M,
@@ -315,6 +329,18 @@ def run(cfg: Config) -> dict[str, Path]:
     return outputs
 
 
+def _typed(g: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """``g`` with the types that its fields have in every other layer, if it has no sites.  An
+    empty column has no type of its own; joined to the other layers, as the refinement does, it
+    would turn their whole numbers into decimals."""
+    if len(g):
+        return g
+    kinds = {"site_cells": np.int64, "clipped_cells": np.int64, "watershed_cells": np.int64, "via_sea": bool,
+             "site_area_ha": float, "watershed_area_km2": float}
+    return g.astype({c: kinds.get(c, str) for c in g.columns if c != g.geometry.name})
+
+
 def config_dict(cfg: Config) -> dict:
+    """The settings as plain values, for the log."""
     d = asdict(cfg)
     return {k: str(v) if isinstance(v, Path) else v for k, v in d.items()}

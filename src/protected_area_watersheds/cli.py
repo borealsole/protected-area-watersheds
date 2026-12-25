@@ -10,6 +10,7 @@ from .sources import SITE_DATASETS
 
 
 def main(argv=None) -> None:
+    """Command line of the 50 m stage: read the options into a :class:`.pipeline.Config` and run it."""
     p = argparse.ArgumentParser(
         prog="protected-area-watersheds",
         description=(
@@ -29,6 +30,8 @@ def main(argv=None) -> None:
     p.add_argument("--bounds", nargs=4, type=float, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                    help="processing extent in British National Grid metres (default: the "
                         "region's, E 0-700 km and N 0-700 km for England and Wales)")
+    p.add_argument("--sites-in", nargs=4, type=float, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
+                   help="only the sites inside this box, in the same metres (default: every site inside --bounds)")
     p.add_argument("--no-burn", action="store_true",
                    help="do not burn OS Open Rivers into the DEM")
     p.add_argument("--burn-depth", type=float, default=10.0,
@@ -44,7 +47,7 @@ def main(argv=None) -> None:
     p.add_argument("--simplify", type=float, default=0.0,
                    help="Douglas-Peucker tolerance (m) applied to raster watershed outlines")
     p.add_argument("--workers", type=int, default=4, help="parallel worker processes")
-    p.add_argument("-v", "--verbose", action="store_true")
+    p.add_argument("-v", "--verbose", action="store_true", help="log more detail")
     a = p.parse_args(argv)
 
     logging.basicConfig(
@@ -54,7 +57,8 @@ def main(argv=None) -> None:
     from .pipeline import Config, run
 
     run(Config(workdir=a.workdir, outdir=a.outdir, designations=a.designations, region=a.region,
-               bounds=tuple(a.bounds) if a.bounds else None, burn_rivers=not a.no_burn, burn_depth=a.burn_depth,
+               bounds=tuple(a.bounds) if a.bounds else None,
+               sites_in=tuple(a.sites_in) if a.sites_in else None, burn_rivers=not a.no_burn, burn_depth=a.burn_depth,
                simplify=a.simplify, workers=a.workers,
                plume=not a.no_plume, plume_m=a.plume_m, reach_m=a.reach_m))
 

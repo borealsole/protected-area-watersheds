@@ -1,38 +1,58 @@
-"""Refine the 50 m watersheds at 1 m with the EA LIDAR Composite DTM (OGL).
+"""The 1 m stage: redraw the 50 m watersheds from open 1 m LIDAR terrain.
 
-The 50 m run (``pipeline.run``) decides *which* land drains to each site,
-including the rule for estuaries and the near-shore sea.  This stage redraws the
-boundaries of those watersheds at 1 m, using the 1 m DTM only where a
-boundary is, and shares the work between sites ("shared units"):
+The 50 m stage (:mod:`.pipeline`) decides *which* land drains to each site, including
+the rule for estuaries and the near-shore sea.  This stage redraws the boundaries of those
+watersheds at 1 m.  It reads the 1 m terrain only in the 5 km tiles that a boundary crosses,
+and labels each tile once for all the sites that share it.
 
-1. **Prepare.**  Each published 50 m watershed is rasterised back onto the
-   50 m grid.  England is cut into the 5 km tiles of the DTM; a tile is
-   processed only if some watershed is partly in and partly out of the tile
-   (with a 500 m margin).  For each such *window* the 50 m membership of each
-   of those sites is stored as one bit of a 64-bit label: cells with the same
-   label form a shared unit.
+**The steps of a run** (:mod:`.workflow` calls them in this order):
 
-2. **Process each window** (in parallel, while tiles are downloaded one at a
-   time and deleted when no longer needed):
+``start``
+    Fetches the culverts, bridges, waterways and roads (:mod:`.culverts`), finds the LIDAR
+    source of every tile (:mod:`.dtm_sources`) and plans a *window* (a 5 km tile and a 500 m
+    margin) wherever a 50 m boundary crosses a tile or a site reaches into it
+    (:func:`plan_start`).
+``exact-run``
+    Carries out the latest plan (:func:`run_exact`).  For each window it reads the terrain,
+    opens culverts, burns in OS Open Rivers, breaches and fills what still blocks water, and
+    follows every 1 m cell downhill (:func:`exact_window`).  A cell is labelled with the sites
+    its path meets and the place where the path leaves the tile.  Tiles are downloaded one at
+    a time and deleted once no window needs them.
+``exact-join``
+    Follows the paths from tile to tile until each one reaches a site or ends, and writes each
+    site's part of every tile to ``refine/pieces`` (:func:`join_exact`).
+``start-rebase``
+    At 1 m a river counts as entering a site only if its mapped channel runs inside the
+    polygon, so many riverside sites lose or gain a whole river basin.  This step re-traces
+    their 50 m outline from the 1 m answer and plans the windows that the new outline crosses
+    (:func:`plan_rebase`).
+``exact-plan``
+    Catch-up: plans the tiles that a 1 m boundary has moved into, where the neighbouring tile
+    still holds the 50 m answer (:func:`plan_exact`).
+``exact-floodplain``
+    Adds the catchments of the rivers that flood a site from beside it
+    (:func:`plan_floodplain`; the rivers come from :mod:`.floodplain`).
+``assemble``
+    A site's watershed is its 50 m watershed outside the redrawn tiles, its 1 m pieces inside
+    them, and the site itself (:func:`assemble`).  Street blocks that the watershed encloses are
+    filled in, and a watershed whose pieces still disagree by more than
+    :data:`FALLBACK_SEAM_M` along tile edges keeps its 50 m boundary.
 
-   * the 1 m DTM of the window, with open sea masked (50 m sea cells whose
-     ground is at most ``SEA_LEVEL`` m OD);
-   * culverts opened (OpenStreetMap culverted waterways and waterways under
-     road and rail bridges, lowered to their lower end; EA River Obstacles
-     culverts, a 15 m pass to the lowest ground), OS Open Rivers burned 5 m;
-   * depressions breached, then filled (Priority-Flood), D8 directions;
-   * band refinement (:mod:`.lidar_bands`): cells within ``BAND_M`` of a
-     change in 50 m label are relabelled by following their 1 m flow path
-     until it leaves the band, OR-ing in the sites the path crosses; inactive
-     cells draining into a changed label are added until consistent;
-   * the labels of the 5 km core are polygonised by unit, and each site's
-     part of the core is written out.
+**Where there is no LIDAR** the 50 m boundary stays, and a 1 m path that ends at a gap in the
+survey, at the sea or in tidal water takes the 50 m answer of the cell where it ends.
 
-3. **Assemble.**  Each site's watershed is its 50 m watershed outside the
-   processed cores, plus its 1 m parts inside them, plus the site polygon.
+**Files.**  Everything is kept under ``<workdir>/refine``: ``windows.pkl`` (the index of tiles
+and their sources), ``sites.parquet``, ``base50/`` (the 50 m layers), ``rebase.parquet`` (the
+outlines re-traced since), ``exact/plan<N>.pkl`` (the plans), ``exact/*.npz`` (the labelled
+windows), ``exact/done<N>/`` (a marker for each finished window) and ``pieces/``.  Every step
+can be stopped and run again.
 
-Where the DTM has no data (Wales, Scotland, survey gaps) the 50 m answer is
-kept.  Nothing here needs the private EA flow grid.
+**The first method.**  England's first 1 m layers were made by labelling only a band of
+:data:`BAND_M` either side of each 50 m boundary and repeating tiles until neighbours agreed
+(``run``, ``stitch``, ``rebase``, ``reseat`` and ``pass``), then brought up to the method above
+with ``exact-followup``, ``exact-coverage``, ``exact-index`` and ``exact-culverts``.  A new run
+needs none of these commands.  They are kept because England's published layers came from them
+(``docs/history.md``).
 """
 
 from __future__ import annotations
@@ -103,13 +123,16 @@ F = CELL  # 1 m cells per coarse cell
 
 
 def set_grid(workdir: Path) -> None:
-    """Use the coarse grid of the run in ``workdir`` (its region's extent)."""
+    """Use the coarse grid of the run in ``workdir`` (its region's extent, or the part of it
+    that the run covers), which must start at easting 0 and end on 5 km tile lines."""
     from .regions import region_of
 
     global GRID_TOP, GRID_R, GRID_C, GRID_TOPC
     x0, y0, x1, y1 = region_of(Path(workdir)).bounds
     if x0 != 0:
         raise ValueError("the coarse grid must start at easting 0")
+    if x1 % TILE or y0 % TILE or y1 % TILE:
+        raise ValueError("the extent of a run must be in whole 5 km tiles")
     GRID_TOP, GRID_R, GRID_C = int(y1), int((y1 - y0) // CELL), int(x1 // CELL)
     GRID_TOPC = GRID_TOP // CELL
 
@@ -120,6 +143,7 @@ def _gridded(fn):
 
     @functools.wraps(fn)
     def wrapper(workdir, *a, **kw):
+        """Set the grid of ``workdir``, then call the function."""
         set_grid(workdir)
         return fn(workdir, *a, **kw)
 
@@ -136,7 +160,10 @@ def _grid():
 # --- tiles -----------------------------------------------------------------
 
 def _letters_origin(a: str, b: str) -> tuple[int, int]:
+    """Easting and northing (m) of the south-west corner of a 100 km grid square, from its two letters."""
+
     def idx(ch):
+        """Position of a letter in the 5 x 5 lettering of the National Grid, which has no I."""
         i = ord(ch) - 65
         return i - 1 if i > 7 else i  # no I
 
@@ -153,6 +180,7 @@ def tile_origin(tile_id: str) -> tuple[int, int]:
 
 
 def tile_key(x: int, y: int) -> tuple[int, int]:
+    """The 5 km tile that holds a point: its easting and northing divided by 5,000."""
     return x // TILE, y // TILE
 
 
@@ -168,6 +196,7 @@ class Downloads:
     """Polite, sequential access to the EA survey tile service (cached)."""
 
     def __init__(self, cache_dir: Path, pause: float = 2.0):
+        """Keep tiles in ``cache_dir`` and wait ``pause`` seconds between requests."""
         self.dir = Path(cache_dir)
         self.dir.mkdir(parents=True, exist_ok=True)
         self.pause = pause
@@ -176,6 +205,7 @@ class Downloads:
         self._s.headers["User-Agent"] = "protected-area-watersheds (research; sequential downloads)"
 
     def _request(self, method, url, pause=None, **kw):
+        """One request after the pause, backing off for minutes at a time while the service is busy."""
         pause = self.pause if pause is None else pause
         for attempt in range(8):
             wait_s = self._last + pause - time.monotonic()
@@ -213,7 +243,8 @@ class Downloads:
                         ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]
                 r = self._request("POST", SEARCH_URL, json={"type": "Polygon", "coordinates": [ring]},
                                   headers={"Content-Type": "application/geo+json"})
-                cache.write_text(r.text)
+                cache.with_suffix(".part").write_text(r.text)
+                cache.with_suffix(".part").replace(cache)
             for res in json.loads(cache.read_text()).get("results", []):
                 if (res["product"]["id"], res["year"]["id"], res["resolution"]["id"]) != (PRODUCT, YEAR, RESOLUTION):
                     continue
@@ -221,11 +252,13 @@ class Downloads:
         return out
 
     def path(self, key) -> Path:
+        """Where a tile is, or would be, on disk: the folder of a mosaic of sources, else a zip archive."""
         z = self.dir / f"{key[0]}_{key[1]}.zip"
         d = self.dir / f"{key[0]}_{key[1]}"
         return d if d.exists() else z
 
     def remove(self, key) -> None:
+        """Delete a tile once no window needs it."""
         p = self.path(key)
         if p.is_dir():
             shutil.rmtree(p, ignore_errors=True)
@@ -248,6 +281,8 @@ class Downloads:
         return dest
 
     def _fetch_sources(self, key, items, land) -> Path:
+        """Download the sources of a tile in order of preference, skipping any whose area is already covered, into
+        a folder with a manifest that says which file to read first."""
         d = self.dir / f"{key[0]}_{key[1]}"
         if (d / "manifest.json").exists():
             return d
@@ -298,6 +333,8 @@ def _to_1m(path: Path) -> None:
     so the cache holds the rows of tiles a run needs.  Other files are left as they are."""
     from rasterio.enums import Resampling
 
+    if zipfile.is_zipfile(path):
+        return
     try:
         src = rasterio.open(path)
     except rasterio.errors.RasterioError:
@@ -404,6 +441,7 @@ def _water50(workdir: Path) -> np.ndarray | None:
 
 
 def _coarse(workdir: Path):
+    """The 50 m flow directions and sea mask of a run."""
     d8 = next(workdir.glob("d8_*.npy"))
     tag = d8.stem.split("_", 1)[1]
     return (np.load(d8, mmap_mode="r"), np.load(workdir / f"sea_{tag}.npy", mmap_mode="r"))
@@ -425,6 +463,7 @@ def _tile_land(workdir: Path, key) -> np.ndarray:
 
 
 def load_published(outdir: Path) -> gpd.GeoDataFrame:
+    """The four layers of ``outdir`` in one table, with a ``layer`` column."""
     return pd.concat([gpd.read_parquet(outdir / f"{k}_watersheds.parquet").assign(layer=k) for k in LAYERS],
                      ignore_index=True)
 
@@ -454,14 +493,15 @@ def base50_dir(workdir: Path, outdir: Path) -> Path:
     """A copy of the 50 m layers, kept as the fixed input of the refinement."""
     d = Path(workdir) / "refine" / "base50"
     if not d.exists():
-        d.mkdir(parents=True)
+        part = d.with_name("base50.part")
+        part.mkdir(parents=True, exist_ok=True)
         for k in LAYERS:
             src = Path(outdir) / f"{k}_watersheds.parquet"
             md = pq.read_metadata(src).metadata or {}
             if b"source_dtm_1m" in md:
-                shutil.rmtree(d)
                 raise RuntimeError(f"{src} is already refined; restore the 50 m layers first")
-            shutil.copy2(src, d / src.name)
+            shutil.copy2(src, part / src.name)
+        part.replace(d)
     return d
 
 
@@ -532,14 +572,16 @@ def prepare(workdir: Path, outdir: Path, dl: Downloads) -> Path:
     have = {k: v for k, v in windows.items() if k in index}
     log.info("%d windows need refining; %d have DTM tiles (%d 50 km searches)",
              len(windows), len(have), len(squares))
-    with open(path, "wb") as f:
+    with open(path.with_suffix(".part"), "wb") as f:
         pickle.dump({"windows": windows, "index": index}, f)
+    path.with_suffix(".part").replace(path)
     return path
 
 
 # --- process one window ----------------------------------------------------
 
 def _shifts(a: np.ndarray, fill):
+    """Yield ``a`` moved by one cell in each of the eight directions, padded with ``fill``."""
     p = np.pad(a, 1, constant_values=fill)
     h, w = a.shape
     for dr in (-1, 0, 1):
@@ -578,6 +620,9 @@ _W: dict = {}
 
 
 def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | None = None):
+    """Pool initialiser: load what every window needs (the window index, the sites, rivers, culverts, bridges and
+    50 m grids). ``overrides`` and ``exact`` are plan files that replace the 50 m labels of some windows, or name
+    the sites of exact windows."""
     wd = Path(workdir)
     set_grid(wd)
     rdir = wd / "refine"
@@ -597,12 +642,13 @@ def _init(workdir: str, outdir: str, overrides: str | None = None, exact: str | 
     exs = [e for e in culverts.all_extracts(rdir) if all(p.exists() for p in e.values())]
 
     def cat(k):
+        """One kind of extract, joined over the region's extracts."""
         return gpd.GeoSeries(pd.concat([gpd.read_parquet(e[k]).geometry for e in exs], ignore_index=True),
                              crs=27700)
 
     _W["ro"], _W["osm"], _W["bridge"] = cat("ro_culverts"), cat("osm_culverts"), cat("osm_bridge_waterways")
     _W["rivers_gpkg"] = next(wd.glob("raw/**/oprvrs_gb.gpkg"))
-    cx = sorted(rdir.glob("crossing_culverts_*.parquet"))
+    cx = [f for f in culverts.crossing_files(rdir) if f.exists()]
     _W["cross"] = (gpd.GeoSeries(pd.concat([gpd.read_parquet(f).geometry for f in cx], ignore_index=True), crs=27700)
                    if cx else gpd.GeoSeries([], crs=27700))
     cn = [gpd.read_parquet(f) for f in sorted(rdir.glob("osm_canals_*.parquet"))]
@@ -653,11 +699,13 @@ def _under_rasters(bbox) -> tuple[np.ndarray, np.ndarray]:
 
 
 def _in_bbox(series: gpd.GeoSeries, bbox):
+    """The geometries of an indexed series that meet ``bbox``, in their original order."""
     idx = series.sindex.query(shapely.box(*bbox))
     return series.values[np.sort(idx)]
 
 
 def _raster(geoms, bbox, all_touched=False) -> np.ndarray:
+    """Geometries as a 1 m mask of ``bbox``."""
     x0, y0, x1, y1 = bbox
     geoms = [g for g in geoms if g is not None and not g.is_empty]
     if not geoms:
@@ -850,10 +898,14 @@ def window_dirs(key, zips: list[str]) -> dict | None:
 
 
 def _up(a: np.ndarray) -> np.ndarray:
+    """A 50 m array repeated onto the 1 m grid."""
     return np.repeat(np.repeat(a, F, axis=0), F, axis=1)
 
 
 def process_window(key, zips: list[str]) -> dict:
+    """Redraw the boundaries in one window by the band method: relabel the 1 m cells near a 50 m divide, follow
+    leaks until the labels agree, and write each site's part of the 5 km core. ``zips`` are the DTM tiles it
+    needs."""
     t0 = time.time()
     entries = list(_W["prep"]["windows"].get(key, []))
     over = _W["over"].get(key, {})
@@ -1018,6 +1070,8 @@ def _gap_ends(dirs: np.ndarray, valid: np.ndarray, nocov: np.ndarray, n: int) ->
 
 
 def _polygonise(core_l: np.ndarray, core, site_idx: list[int]) -> list:
+    """Each site's part of a labelled core, as ``(site, WKB)``: the shared units are polygonised once and joined
+    per site."""
     uniq, inv = np.unique(core_l, return_inverse=True)
     inv = inv.reshape(core_l.shape).astype(np.int32)
     tr = from_origin(core[0], core[3], 1, 1)
@@ -1033,6 +1087,7 @@ def _polygonise(core_l: np.ndarray, core, site_idx: list[int]) -> list:
 
 
 def _finish(key, stats, pieces) -> dict:
+    """Save a window's pieces, then its statistics; the second file marks the window as done."""
     rdir = _W["rdir"] / "pieces"
     rdir.mkdir(exist_ok=True)
     name = f"{key[0]}_{key[1]}"
@@ -1101,6 +1156,8 @@ def run(workdir: Path, outdir: Path, workers: int = 3, pause: float = 2.0,
     lock = threading.Lock()
 
     def downloader():
+        """Thread that fetches tiles in order, one at a time, keeps at most ``max_cached`` of them, and comes back
+        later to those that the service is still preparing."""
         queue = deque(order)
         later: list = []  # (time, tile, attempts) of tiles not ready yet
         attempts: dict = {}
@@ -1269,14 +1326,17 @@ URBAN_MIN_M2 = 2500.0
 def road_density(workdir: Path) -> Path:
     """Build (once) ``refine/road_density_100m.npy``: km of road per km² on a 100 m grid over
     the 700 km extent (row 0 at the north), averaged over 500 m, from the roads of
-    :func:`culverts.network_extracts` (railways and tracks excluded)."""
+    :func:`culverts.network_extracts` (railways and tracks excluded).  Only the region's own
+    extracts count: the files of a larger one they were clipped from would double the roads."""
+    from .regions import region_of
+
     rdir = Path(workdir) / "refine"
     out = rdir / "road_density_100m.npy"
     if out.exists():
         return out
     nr, nc = GRID_R * CELL // DENSITY_CELL, GRID_C * CELL // DENSITY_CELL
     acc = np.zeros(nr * nc, np.float64)
-    for f in sorted(rdir.glob("roads_*.parquet")):
+    for f in [rdir / f"roads_{e.name}.parquet" for e in region_of(workdir).extracts]:
         r = gpd.read_parquet(f)
         g = r.geometry.values[(r.subtype.values == "road") & (r["class"].values != "track")]
         del r
@@ -1423,6 +1483,7 @@ STITCH_PASSES = 8
 
 
 def _tile_edges(tiles) -> tuple[list, list]:
+    """The edges of ``tiles`` as thin polygons, and the two tiles either side of each."""
     edges = {}
     for tx, ty in tiles:
         edges[("v", tx, ty)] = ((tx - 1, ty), (tx, ty))
@@ -1461,6 +1522,7 @@ def seam_windows(assembled: gpd.GeoDataFrame, p50: gpd.GeoDataFrame, index, work
     g, p = assembled.geometry.values, p50.geometry.values
 
     def tasks():
+        """Yield one site at a time with the tiles near its windows, for the pool."""
         for i, tiles in wins.items():
             near = {(tx + dx, ty + dy) for tx, ty in tiles for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
             yield i, shapely.to_wkb(g[i]), shapely.to_wkb(p[i]), tiles, near & index
@@ -1528,6 +1590,7 @@ def stitch(workdir: Path, outdir: Path, workers: int = 4, pause: float = 2.0,
     rebased: set = set()  # sites whose 50 m watershed was re-traced (older masks are void)
 
     def remember(over):
+        """Note the labels already tried in each window, to stop a site switching back and forth."""
         for key, v in over.items():
             for i, m in v.items():
                 if m is None:
@@ -1886,6 +1949,7 @@ class _SiteRaster:
     """A geometry rasterised once on the 50 m grid; window masks are then slices of it."""
 
     def __init__(self, geom):
+        """Rasterise one watershed on the 50 m grid, over its own extent."""
         x0, y0, x1, y1 = geom.bounds
         self.c0 = int(x0 // CELL) - 1
         self.r0 = int((GRID_TOP - y1) // CELL) - 1
@@ -1895,6 +1959,7 @@ class _SiteRaster:
         self.a = features.rasterize([(geom, 1)], out_shape=(nr, nc), transform=tr, dtype=np.uint8)
 
     def window(self, key) -> np.ndarray:
+        """The part of the raster under a window, as packed bits."""
         tx, ty = key
         wc0 = (tx * TILE - MARGIN) // CELL
         wr0 = GRID_TOPC - (ty * TILE + TILE + MARGIN) // CELL
@@ -1908,6 +1973,7 @@ class _SiteRaster:
 
 
 def _differs(a, b) -> bool:
+    """Whether two geometries differ by more than 1 m2."""
     return shapely.area(shapely.symmetric_difference(a, b)) > 1.0
 
 
@@ -2033,6 +2099,7 @@ EXACT_PASSES = 3
 
 
 def _exact_tag(rdir: Path) -> int:
+    """The number of the next exact plan."""
     k = 1
     while (rdir / "exact" / f"plan{k}.pkl").exists():
         k += 1
@@ -2106,6 +2173,8 @@ def _load_exact(f: Path) -> dict:
 
 
 def _all_leave(f: Path) -> bool:
+    """Whether every 1 m path stored in a labelling leaves its window, so that other sites can use the paths too
+    (see :func:`_borrow`)."""
     return bool((np.load(f)["exit"] >= 0).all())
 
 
@@ -2586,6 +2655,7 @@ def plan_followup(workdir: Path, outdir: Path) -> int:
     k = TILE // CELL
 
     def haswater(key):
+        """Whether a tile has tidal water on the 50 m grid."""
         if water is None:
             return False
         tx, ty = key
@@ -2702,6 +2772,8 @@ _J: dict = {}
 
 
 def _join_group(f: str):
+    """Pool task: turn one labelled window into the pieces of the sites whose latest labels it holds, now that it
+    is known which path exits belong to which site."""
     z = _load_exact(f)
     ids = [int(i) for i in z["sites"]]
     tx, ty = map(int, Path(f).stem.split("_")[:2])
@@ -2779,7 +2851,7 @@ def plan_culverts(workdir: Path, outdir: Path, band_only: bool = False) -> int:
     rdir = Path(workdir) / "refine"
     pub = load_published(Path(outdir))
     pub = pub[pub.lidar_1m]
-    feats = [gpd.read_parquet(f).geometry.values for f in sorted(rdir.glob("crossing_culverts_*.parquet"))]
+    feats = [gpd.read_parquet(f).geometry.values for f in culverts.crossing_files(rdir) if f.exists()]
     for e in culverts.all_extracts(rdir):
         feats += [gpd.read_parquet(e[k]).geometry.values for k in ("osm_culverts", "osm_bridge_waterways", "ro_culverts")]
     feats = np.concatenate(feats)
@@ -2804,6 +2876,7 @@ def _base_member(pdir: Path, p50, latest: dict):
 
     @lru_cache(maxsize=64)
     def band(key):
+        """A tile's band-method pieces, by site, except those since replaced by exact labels."""
         f = Path(pdir) / f"{key[0]}_{key[1]}.parquet"
         if not f.exists():
             return {}
@@ -2817,6 +2890,8 @@ def _base_member(pdir: Path, p50, latest: dict):
         return got
 
     def base_member(i, x, y):
+        """Whether points lie in site ``i``'s boundary as it stood before the exact join: its band-method piece in
+        that tile, or else its 50 m watershed."""
         x, y = np.asarray(x), np.asarray(y)
         res = np.zeros(x.size, bool)
         wx, wy = x // TILE, y // TILE
@@ -2913,25 +2988,32 @@ def join_exact(workdir: Path, outdir: Path, workers: int = 4, only=None) -> int:
 
 
 def main(argv=None) -> None:
+    """Command line: ``python -m protected_area_watersheds.refine COMMAND``; :mod:`.workflow` calls the commands
+    in order."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.refine",
-                                 description="Refine the 50 m watersheds at 1 m (EA LIDAR Composite DTM).")
-    ap.add_argument("command", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
+                                 description="Redraw the 50 m watersheds at 1 m. The workflow module runs these "
+                                             "commands in order; the module's documentation explains each.")
+    ap.add_argument("command", help="start, exact-run, exact-join, start-rebase, exact-plan, exact-floodplain and "
+                                    "assemble make up a run; the others belong to the first method", choices=["run", "stitch", "rebase", "reseat", "pass", "assemble",
                                         "exact-plan", "exact-followup", "exact-coverage", "exact-index", "exact-culverts",
                                         "exact-floodplain", "exact-run",
                                         "exact-join", "start", "start-rebase"])
-    ap.add_argument("--workdir", type=Path, default=Path("work"))
-    ap.add_argument("--outdir", type=Path, default=Path("outputs"))
-    ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--workdir", type=Path, default=Path("work"), help="work directory of the run (default: work)")
+    ap.add_argument("--outdir", type=Path, default=Path("outputs"),
+                    help="the 50 m layers until the first assembly; assemble writes the 1 m layers here")
+    ap.add_argument("--workers", type=int, default=3, help="parallel processes (default: 3)")
     ap.add_argument("--pause", type=float, default=2.0, help="seconds between tile downloads")
     ap.add_argument("--max-cached", type=int, default=400, help="tiles kept on disk at once")
-    ap.add_argument("--limit", type=int, help="process at most this many windows")
-    ap.add_argument("--windows", nargs="*", help="only these windows, as TX_TY")
+    ap.add_argument("--limit", type=int, help="run: process at most this many windows")
+    ap.add_argument("--windows", nargs="*", help="run, exact-coverage: these windows, as TX_TY")
     ap.add_argument("--new", type=Path, help="reseat: directory of the new 50 m layers")
     ap.add_argument("--sites", nargs="*", help="assemble: update only these sites (layer:site_code) in outdir")
     ap.add_argument("--latest", action="store_true",
                     help="exact-join: only the sites of the latest plan (catch-up and follow-up passes)")
+    ap.add_argument("--floodplain", action="store_true",
+                    help="exact-plan: only the sites that the flood maps connect to a river")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     set_grid(a.workdir)
@@ -2947,7 +3029,8 @@ def main(argv=None) -> None:
     elif a.command == "pass":
         run_pass(a.workdir, a.outdir, a.workers, a.pause, a.max_cached)
     elif a.command == "exact-plan":
-        plan_exact(a.workdir, a.outdir, a.workers)
+        plan_exact(a.workdir, a.outdir, a.workers,
+                   sites=set(_floodplain_rivers(a.workdir / "refine")) if a.floodplain else None)
     elif a.command == "exact-coverage":
         extra = [tuple(map(int, w.split("_"))) for w in a.windows] if a.windows else ()
         plan_coverage(a.workdir, a.outdir, extra)

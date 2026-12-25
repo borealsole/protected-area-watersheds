@@ -1,9 +1,18 @@
-# Exploration: 1 m EA LIDAR flow directions instead of 50 m OS Terrain 50
+# Test notes: 1 m terrain and culverts
 
-Could the watersheds be made more accurate by using the Environment Agency's
-1 m overland flow direction grid, derived from its LIDAR composite DTM, instead
-of flow directions from OS Terrain 50? This note records a small experiment
-(December 2026) and what it implies. The pipeline outputs are unchanged.
+Tests from December 2026 that led to the 1 m boundaries (step 9 of the [method](method.md)). They
+are kept as a record: nothing here needs to be run to reproduce the watersheds, and "published
+50 m watersheds" means the layers as they were then. What followed is in [history](history.md).
+
+| Question | Answer |
+|---|---|
+| Does 1 m change the watersheds? | Little for large ones. Small ones change by 5–20% of their area, and a few by much more. ([Experiment](#experiment)) |
+| Must the 1 m model cover everything? | No. Reading 1 m terrain only near boundaries gave the same answer, cell for cell. ([Prototype](#prototype-shared-units-and-1-m-bands)) |
+| Can open LIDAR replace the Environment Agency's flow grid? | Yes, once rivers are cut in and culverts opened. ([Comparison](#the-same-prototype-from-the-ogl-lidar-composite-dtm)) |
+| Which culvert data is best? | OpenStreetMap, with River Obstacles added. ([Culverts](#culvert-coverage-ea-data-versus-openstreetmap)) |
+
+The first question was whether the Environment Agency's (EA) own 1 m overland flow direction grid
+could replace flow directions from OS Terrain 50.
 
 ## Data access
 
@@ -470,182 +479,3 @@ For a full run:
    database of culverts that is published. Check the OSM Foundation's
    Produced Work and substantiality guidelines before publishing. River
    Obstacles needs only the OGL attribution above.
-
-## Full run for England, Wales and Scotland
-
-The full run used the OGL LIDAR Composite DTM with the band and shared-unit method,
-OpenStreetMap culverts and bridges, and River Obstacles culverts, as recommended above.
-The method, settings and timings are in the README (method, step 9). What the
-prototypes did not anticipate:
-
-* **Seams between tiles.** Each 5 km tile takes its margin from the 50 m answer, so where
-  1 m moves a divide across a tile edge the neighbour disagrees. Stitching passes reprocess
-  those tiles with margins from the assembled 1 m answer. Seams fell from 1,248 sites
-  (pass 1) to 693 (pass 3), then only slowly. Some tiles passed a change back and forth
-  between passes; repeated margins are now replaced by the union of all margins tried.
-* **Riverside sites.** Most slow seams came from rivers. At 1 m a river enters a site only
-  if its mapped channel runs inside the polygon; at 50 m, a river cell overlapping the site
-  was enough. Offham Marshes SSSI, beside the tidal Ouse (16–23 m outside the polygon),
-  falls from 428 km² to 2 km², and the change could only travel upstream one tile per pass.
-  A *rebase* step re-traced each site's 50 m watershed from the 1 m answer in its own
-  tiles, which changed 634 watersheds (409 smaller, 225 larger) in one step.
-* **Stopping.** After the rebase and three more passes, seams still affected 521 sites,
-  falling by about 10 a pass, so the last pass was stopped early. Watersheds with long
-  seams (88 at that point) kept a 50 m boundary; 378 kept short seams, median 54 m.
-* **Reseat.** The estuary and marine rule was later replaced (README, steps 7–8), which
-  changed 547 50 m watersheds. A *reseat* step swapped them in and redrew only the 2,629
-  windows where a changed boundary moved, in one pass of 4.4 hours. Without further
-  stitching, 250 watersheds (115 of them over 1,000 km²) then kept a 50 m boundary.
-* **Exact joins.** Mapping the worst seams showed two faults besides small mismatches:
-  phantom areas kept alive by neighbouring windows' margins (Aldwincle Marsh SSSI had
-  65 km² though its 50 m base and its own tile gave 0.06 km²), and catchments growing or
-  shrinking only one tile per pass. Labelling each window from full 1 m paths and joining
-  the windows through the cells where paths leave them removes both: on Aldwincle Marsh,
-  Wareham Common and Baston Fen it left no seams. Over England, three passes cut the
-  watersheds with seams from 566 to 107, leaving 193 at 50 m, most of them estuary and
-  coastal sites, where 1 m terrain routing across tidal flats disagreed with the
-  freshwater-route rule. A follow-up pass gave tidal and sea cells the freshwater-route
-  answer inside relabelled windows and re-traced the 50 m base of inland catchments that
-  shrank or grew at 1 m (for example Upper Wye Gorge SSSI 110 → 10 km², Witton Lime Beds
-  SSSI 59 → 123 km²). That left 89 at 50 m, 67 of them over 1,000 km² and mostly large
-  estuary basins, and 196 with short seams, median 50 m.
-* **Wales, Scotland and gaps.** Mapping the straight edges that remained showed about
-  7,300 km of boundary running along 50 m cells where there was no 1 m data (Welsh and
-  Scottish land, and gaps in the EA Composite) and about 1,900 km inside tiles. The Welsh
-  Government LiDAR DTM, the Scottish Public Sector LiDAR DTM and the EA's National LIDAR
-  Programme and survey DTMs now fill those, read in that order after the Composite. A
-  coverage pass (712 windows) and catch-up passes (282, 152, 94 and 67 windows, the last
-  two after adding 180 interior windows the new data covers) cut the no-data edges to
-  about 7 km.
-* **Gap ends.** That run first came out worse for the Tweed and Solway: their 1 m
-  watersheds were 8–9% smaller than at 50 m. Whole tiles of the Teviot valley were
-  missing because Priority-Flood drains each cell to the edge of the data, so a path
-  that reached a hole in the patchy Scottish survey stopped there and counted as leaving
-  every catchment. A path stopping at a survey gap now takes the 50 m answer of the cell
-  where it stops. A scan of all 34,303 site-window labellings found 799 windows where the
-  old rule had removed land (about 5,800 km² in all, largest in the Solway, Tweed and
-  Northumberland basins); relabelling them (4.9 hours) and one catch-up pass brought the
-  Tweed sites back to 1 m. Where the survey has holes, boundaries now follow the 50 m
-  cells through them: about a quarter of the Tweed basin's boundary.
-* **Layers after the coverage run.** 4,446 of 4,549 watersheds have 1 m boundaries; 97 keep 50 m because
-  of long seams (95 of the 103 without 1 m are over 10 km², 64 over 1,000 km²) and 224
-  keep short seams, median 50 m, 51 km in all. Compared with the England-only run, the
-  Severn Estuary, Wye Valley, Solent & Dorset Coast and Tweed sites gained 1 m
-  boundaries, while 18 lost them, among them the Solway Firth SPA, the Taw-Torridge
-  sites and Somerset Levels moors, whose new 1 m answers still break along tile edges.
-  The wider coverage came at about 22 hours of labelling, 8,300 tile downloads and 20
-  hours of joining.
-* **Roads, culverts and crossings.** A check of those layers against OpenStreetMap roads,
-  railways and waterways found 160 places where a mapped stream flowing towards a site met
-  a road or railway and the 1 m boundary stopped there, 102 of them with no culvert or
-  bridge mapped. Every unmapped stream crossing of a road, track or railway (108,618 in
-  England, 6,802 across the Scottish border area) is now opened as a culvert unless an OSM
-  bridge or culvert, or a River Obstacles culvert, is mapped within 20 m, and mapped
-  culverts are burned along their whole length and 10 m beyond each end, 0.5 m below the
-  lowest ground within 5 m. Relabelling every window near a culvert or crossing (1,538,
-  then 31) and the windows still drawn by the band method (1,567, then 137) cut the
-  inflow crossings where a boundary stops from 160 to 120 and those with no culvert
-  mapped from 102 to 88 (86 watersheds, 68 km²). Of those 88, 79 are streams that run
-  beside a road within about 15 m rather than under it, often in a roadside ditch, where
-  a culvert cannot help.
-* **Three faults found in checking.** Checking the layers of these passes against the published ones showed:
-  1. *Empty joins.* A window whose join gave a site no 1 m cells wrote nothing, so
-     assembly kept the site's 50 m area there: 538 window-site pairs in 187 sites, almost
-     all truly empty. Keeping empty results cut the seam fallbacks from 82 to 28.
-  2. *Sea ends and routed water.* 1 m paths that end at the open sea, or at a tidal
-     channel the 50 m sea rule classes as sea (the Ribble through Preston), counted as
-     reaching no site, so Ribble & Alt Estuaries SPA had lost 868 km² and Polruan to
-     Polperro SAC about 90 km² of the upper Fowey. Such paths now take the membership of
-     their 50 m freshwater route; 688 coastal windows, then 844 windows whose membership
-     changed (385 sites), were relabelled. That water is a route only, and assembly
-     leaves it out of the drawn watershed, which also removed long seams across estuaries
-     (Greater Wash 57 km of seams to 47 m).
-  3. *Dense urban blocks.* Kerbs and buildings break the 1 m divide into street blocks
-     that drain to gullies and sewers. A block the 1 m model cuts off is added back if at
-     least 80% of its edge borders the watershed, it is at least 2,500 m² and the OSM road
-     density over it is at least 15 km per km²: 13.2 km² in 164 watersheds, median
-     0.02 km², the largest 6 km² of Farnborough and Aldershot (Thames Basin Heaths SPA).
-* **Final layers.** 4,518 of 4,549 watersheds have 1 m boundaries. 25 keep 50 m because
-  of long seams and 6 lie outside the LIDAR or are only the site itself. Over 1,000 km²,
-  only 6 lack 1 m boundaries (64 before), three offshore sites with no land watershed
-  and the three Broads sites; the rest are mostly fens and levels with pumped drainage.
-  195 watersheds keep short seams, 294 pieces, median 20 m, 24 km in all. Ribble & Alt
-  Estuaries (2,488 km²), Liverpool Bay (16,521 km²) and the Greater Wash (46,357 km²)
-  now have 1 m boundaries. Some large changes follow the river rule without the phantom
-  area that seams had kept, for example Wytham Woods SSSI (1,710 km², the Evenlode no
-  longer included). Pumped levels such as Westhay Heath (241 → 77 km²) and Byton and
-  Combe Moors (83 → 4.5 km²) remain uncertain. These passes took about 25 hours of
-  labelling, about 14,000 tile downloads in all and about 38 hours of joining.
-* **Leighton Moss** comes out at 12.7 km², against 9.8 km² on the EA flow grid: the
-  reedbed is pumped and sluiced, which neither the DTM nor the open culvert data describe.
-  Hawes Water SSSI (10.3 km² against the EA grid's 10.4 km²) and the other test sites
-  matched as in the prototype.
-
-If the river rule should be different (for example counting a channel within 25 m of the
-site edge), only the affected sites' own tiles and one redraw pass need rerunning.
-
-## Wales and Scotland's own sites
-
-The full run above covered sites in England. The Welsh and Scottish sites (1,213 and 1,890)
-were then run as separate regions, through steps 1–8 at 50 m and one full exact labelling
-at 1 m, a rebase and a few catch-up passes, with every correction above applied.
-
-* **Coverage.** Wales has near-complete LIDAR: 1,211 of 1,213 watersheds have 1 m
-  boundaries, none fell back because of seams, and about 1% of the boundary length follows
-  50 m cells. Scotland's open LIDAR covers much less: 1,224 of 1,890 watersheds have 1 m
-  boundaries somewhere, 654 lie outside the survey and 12 fell back because of seams.
-  About 75% of the Scottish boundary length still follows 50 m cells.
-* **Rivers passing under a site.** The first Welsh layers gave the Montgomery Canal 968 km²,
-  because the canal crosses the Vyrnwy and the Rhiw on aqueducts and several streams pass
-  beneath it in culverts. The first remedy tried, leaving out any river that crossed a site
-  along mapped structures, went too far, as it counted road bridges over rivers inside
-  meadows and wetlands. The rule kept separates canal sites (at least 60% of the stretch at
-  an aqueduct or culvert) from all others (at least 80%, and 50 m, along OpenStreetMap
-  culverts) and ignores road bridges. The canal now has 59 km². Applied to England it
-  changed 16 of 4,549 watersheds, nearly all canals, and each area over 1 km² that was
-  removed meets its site at a mapped aqueduct or culvert.
-* **Stranded blocks.** Twelve Scottish riverside sites came out with areas between that of
-  their local slopes and that of the river's basin. Comparing each with the OS Open Rivers
-  channels inside the site showed that most were right: Tweedwood – Gateheugh SSSI holds
-  the Leader Water (278 km²) but not the Tweed (2,064 km²), and North Esk and West Water
-  Palaeochannels SSSI holds the West Water (128 km²) but not the North Esk. Others held
-  blocks of the river's basin with no path to the site. A re-traced 50 m base starts from
-  every cell the 1 m answer assigns to the site, so a block beyond a survey gap, which
-  answers from that base, kept itself alive. The blocks are now found on the 50 m flow grid
-  and removed (24 blocks in 18 watersheds, 1,051 km²; and 77 km² from Carn Gafallt SSSI in
-  Wales). In every case found, in all three countries, the river leaving the block passes
-  outside the site.
-* **The same fault in England.** 35 English watersheds hold such blocks, 14 of them mostly
-  block (Portholme, Grimley Brick Pits, Walthamstow Marshes, Rye Meads, Geldeston Meadows,
-  Thatcham Reed Beds and Kennet Valley Alderwoods among them). Many are floodplain meadows
-  and wetlands beside a large river, where a strict reading of the river rule leaves only
-  local slopes although the river can flood the site. They were first left
-  as they are, then settled by the rule below.
-* **Rivers beside floodplain sites.** Asking only whether a river runs inside the polygon also
-  left out rivers that never had a block: Offham Marshes SSSI had 2.1 km² beside the 427 km²
-  Ouse. The flood maps show which sites a river floods (README, step 11). Lessons from testing
-  the rule on the three countries:
-  * Merged river and sea flood zones connect coastal levels to small rivers at their edge
-    (the Gwent Levels). River flooding only is used.
-  * A lake always lies in its own flood zone, so levels decide: Cam Loch stands 5 m above
-    the river it drains to and is left out.
-  * Side arms carry no flow on the 50 m grid. Rye Meads SSSI lies beside an arm of the Lea with
-    0.5 km² of its own, fed by the river's 640 km².
-  * The 50 m grid's own flow can mislead. Some river lines cross the cells of a larger river
-    near a confluence, so those cells are left out of the trace (Crowle Borrow Pits SSSI fell
-    from 1,288 to 347 km²). The grid also sends the Welland down fen drains beside Baston and
-    Thurlby Fens SSSI, which is left out for that reason.
-  * A river can have two channels: at Wilbraham Fens SSSI the Little Wilbraham River and New Cut
-    run 20 m apart. The 50 m grid put the water in one and the 1 m terrain in the other, so the
-    first run missed the whole river. Comparing each new English watershed with the mapped
-    rivers upstream of its site found it. Of the 130 sites with mapped rivers upstream, 128 now
-    hold at least 90% of their length. The others are Ford Green Reedbed SSSI, whose brook is
-    mapped flowing backwards, and Catcott Edington and Chilton Moors SSSI, which keeps its 50 m
-    boundary.
-  * Of the 36 watersheds with stranded blocks, 17 are connected to a river and 19 lost the block
-    (for example Piddles Wood, which is 2% flooded, and Guy's Cliffe, a rock exposure with no
-    wetland). Three of the connected ones (Westhay Heath, Wilbraham Fens and Old Pulford Brook
-    Meadows) lost their block too, as it drains to a different river.
-  * Away from a site, 1 m flow paths do not depend on it, so windows labelled for other sites are
-    reused where every path leaves the window: in England 1,868 windows were joined that way
-    and 440 labelled.

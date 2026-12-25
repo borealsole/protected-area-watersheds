@@ -1,9 +1,9 @@
-"""Experimental: 1 m flow directions derived from the EA LIDAR Composite DTM (OGL).
+"""Turn the 1 m LIDAR terrain into flow directions, and find its tiles.
 
-The LIDAR Composite DTM 2022 (1 m) is open data under the Open Government
-Licence.  This module downloads its 5 km tiles from the EA survey download
-service (politely: one request at a time, spaced out, with long back-off when
-the service is busy, and cached), and conditions it hydrologically:
+:func:`condition` prepares a window of terrain for flow routing; the 1 m stage
+(:mod:`.refine`) uses it on every window.  :class:`SurveyTiles`, a small client of
+the EA survey download service for the LIDAR Composite DTM 2022, serves the
+experiments in ``scripts/``.  The conditioning:
 
 1. **No-data and sea.** Cells without data that touch the window edge (sea,
    outside the survey) stay no-data and act as outlets.  Enclosed holes (e.g.
@@ -62,6 +62,8 @@ class SurveyTiles:
     """
 
     def __init__(self, cache_dir: Path, min_interval: float = 30.0, max_requests: int = 20):
+        """A client that caches tiles in ``cache_dir``, waits ``min_interval`` seconds between requests and
+        refuses to make more than ``max_requests``."""
         self.cache_dir = Path(cache_dir)
         self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.min_interval = min_interval
@@ -72,6 +74,7 @@ class SurveyTiles:
         self._s.headers["User-Agent"] = "protected-area-watersheds (research; low volume)"
 
     def _request(self, method: str, url: str, **kw) -> requests.Response:
+        """One request within the budget and the pause, backing off while the service is busy."""
         for attempt in range(5):
             if self.requests >= self.max_requests:
                 raise RuntimeError(f"request budget of {self.max_requests} used up")
@@ -112,6 +115,7 @@ class SurveyTiles:
                 and x["resolution"]["id"] == RESOLUTION]
 
     def tile_path(self, tile: dict) -> Path:
+        """The zip archive of one tile found by the search, downloaded unless cached."""
         dest = self.cache_dir / f"{PRODUCT}_{YEAR}_{RESOLUTION}m_{tile['tile']['id']}.zip"
         if not dest.exists():
             log.info("downloading DTM tile %s (request %d)", tile["tile"]["label"], self.requests + 1)
@@ -232,6 +236,7 @@ def mask_open_sea(z, nrows, ncols, sea_level):
 
 @njit(cache=True)
 def _heap_push(hk, hv, hn, key, val):
+    """Push ``(key, val)`` on a binary heap held in two arrays; returns its new length."""
     pos = hn
     while pos > 0:
         par = (pos - 1) >> 1
@@ -247,6 +252,7 @@ def _heap_push(hk, hv, hn, key, val):
 
 @njit(cache=True)
 def _heap_pop(hk, hv, hn):
+    """Pop the smallest key of that heap; returns ``(key, val, new length)``."""
     key, val = hk[0], hv[0]
     hn -= 1
     lk, lv = hk[hn], hv[hn]

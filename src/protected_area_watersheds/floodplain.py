@@ -180,6 +180,8 @@ def _get(session, source, box, page: int = 1000) -> gpd.GeoDataFrame:
 
 
 def _zones(session, region: str, box) -> gpd.GeoDataFrame:
+    """River flood zones inside ``box``: Flood Zone 3 in England and Wales, the medium likelihood extent in
+    Scotland, without those flooded from the sea alone."""
     d = _get(session, {"england": EA_ZONES, "wales": NRW_ZONES, "scotland": SEPA_ZONES}[region], box)
     zone = d["flood_zone"] if "flood_zone" in d else d["risk"] if "risk" in d else pd.Series("3", index=d.index)
     keep = zone.astype(str).str.contains("3")
@@ -237,6 +239,7 @@ def _around(what, region: str, sites: np.ndarray, margin: float, cache: Path, ne
     session = requests.Session()
 
     def one(b):
+        """The features of one box, read from the cache or downloaded into it."""
         f = cache / ("_".join(map(str, b)) + ".parquet")
         if not f.exists():
             what(session, region, b).to_parquet(f.with_suffix(".part"))
@@ -247,7 +250,9 @@ def _around(what, region: str, sites: np.ndarray, margin: float, cache: Path, ne
     with ThreadPoolExecutor(2) as ex:
         got = list(ex.map(one, boxes))
     log.info("%s: %d boxes, %d features", cache.name, len(boxes), sum(map(len, got)))
-    d = pd.concat(got, ignore_index=True)
+    # the columns are there even if there is no box to read
+    none = gpd.GeoDataFrame({"wet": np.zeros(0, bool), "wood": np.zeros(0, bool)}, geometry=[], crs=27700)
+    d = pd.concat(got, ignore_index=True) if got else none
     return gpd.GeoDataFrame(d, geometry="geometry", crs=27700)
 
 
@@ -444,6 +449,7 @@ def new_land(line, watershed, grid: dict, work: dict) -> tuple[float, float, boo
     seeds = seeds[seeds >= 0]
 
     def trace(block):
+        """Land cells upstream of ``seeds`` on the 50 m routing grid, stopping at ``block``."""
         n = upstream_cells(grid["route"], grid["nr"], grid["nc"], seeds, work["visited"], work["queue"], block)
         cells = work["queue"][:n].astype(np.int64)
         return cells[(grid["sea"][cells] == 0) & (grid["d8"][cells] != NODATA)]
@@ -464,6 +470,7 @@ _F: dict = {}
 
 
 def _passing_site(i: int):
+    """Pool task: the rivers that pass site ``i`` (see :func:`passing`)."""
     return i, passing(_F["sites"][i], _F["sheds"][i], _F["rivers"], _F["grid"])
 
 
@@ -538,7 +545,7 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
     found.sort(key=lambda a: (a["site"], -a["area"].area))
     log.info("%d areas of %d sites are flooded by a river that brings new land", len(found),
              len({a["site"] for a in found}))
-    where = np.array([a["area"] for a in found])
+    where = np.array([a["area"] for a in found], object)
     hab = _around(_habitats, region, where, 0, workdir / "habitats")
     marsh, wood = hab[hab.wet], hab[hab.wood]
     rows, out, names = [], [], {}
@@ -560,11 +567,13 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
             names.setdefault(i, []).extend(new)
     local = gpd.GeoDataFrame([dict(site=i, rivers=_names(new, rivers), geometry=_F["sheds"][i])
                               for i, new in sorted(names.items())],
-                             columns=["site", "rivers", "geometry"], geometry="geometry", crs=27700)
+                             columns=["site", "rivers", "geometry"], geometry="geometry", crs=27700
+                             ).astype({"site": "int64", "rivers": str})
     local.to_parquet(rdir / "floodplain_sites.part")
     os.replace(rdir / "floodplain_sites.part", rdir / "floodplain_sites.parquet")
     _F.clear()
-    t = gpd.GeoDataFrame(out, columns=["site", "tidal", "geometry"], geometry="geometry", crs=27700)
+    t = gpd.GeoDataFrame(out, columns=["site", "tidal", "geometry"], geometry="geometry", crs=27700
+                         ).astype({"site": "int64", "tidal": bool})
     t.to_parquet(rdir / "floodplain_rivers.part")
     os.replace(rdir / "floodplain_rivers.part", rdir / "floodplain_rivers.parquet")
     log.info("%d floodplain or wetland sites are flooded by a river beside them", t.site.nunique())
@@ -572,9 +581,11 @@ def find(workdir: Path, outdir: Path, workers: int = 4) -> pd.DataFrame:
 
 
 def main(argv=None) -> None:
+    """Command line: ``python -m protected_area_watersheds.floodplain`` finds the rivers that flood sites from
+    beside them."""
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.floodplain",
                                  description="Find the rivers beside floodplain sites that flood them.")
-    ap.add_argument("--workdir", type=Path, default=Path("work"))
+    ap.add_argument("--workdir", type=Path, default=Path("work"), help="work directory of the run (default: work)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="the assembled layers")
     ap.add_argument("--table", type=Path, help="write the table of candidates to this CSV")
     a = ap.parse_args(argv)
@@ -582,7 +593,8 @@ def main(argv=None) -> None:
     t = find(a.workdir, a.outdir)
     if a.table:
         t.to_csv(a.table, index=False)
-    print(t.sort_values("flooded", ascending=False).round(2).to_string(index=False))
+    if len(t):
+        print(t.sort_values("flooded", ascending=False).round(2).to_string(index=False))
 
 
 if __name__ == "__main__":

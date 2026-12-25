@@ -127,6 +127,7 @@ class Rivers:
     never counts as a river: not as the start of a trace, nor inside or beside a site."""
 
     def __init__(self, links: gpd.GeoDataFrame):
+        """Index OS Open Rivers links by their nodes, in the direction the water flows."""
         rev = (links.flow_direction == "in opposite direction").values
         self.start = np.where(rev, links.end_node, links.start_node)
         self.end = np.where(rev, links.start_node, links.end_node)
@@ -178,6 +179,7 @@ class Rivers:
 
 
 def read_rivers(workdir: Path) -> Rivers:
+    """The OS Open Rivers network of a run."""
     return Rivers(gpd.read_file(
         next(Path(workdir).glob("raw/**/oprvrs_gb.gpkg")), layer="watercourse_link",
         columns=["form", "flow_direction", "start_node", "end_node", "watercourse_name",
@@ -185,10 +187,13 @@ def read_rivers(workdir: Path) -> Rivers:
 
 
 def _grid(workdir: Path) -> dict:
+    """The 50 m grids of a run (flow directions, routing, accumulation, sea, water) as flat arrays, with their
+    extent."""
     rj = workdir / "region.json"
     x0, y0, x1, y1 = json.loads(rj.read_text())["bounds"] if rj.exists() else (0, 0, 700_000, 700_000)
 
     def newest(pattern):
+        """The most recent grid matching ``pattern``, or None."""
         found = sorted(workdir.glob(pattern), key=lambda p: p.stat().st_mtime)
         return found[-1] if found else None
 
@@ -205,6 +210,7 @@ _S: dict = {}
 
 
 def _scan_site(n: int) -> list[dict]:
+    """Pool task: the stranded blocks of one watershed, one row each."""
     layer, r = _S["jobs"][n]
     i = _S["index"][(layer, r.site_code)]
     site = _S["sites"][i]
@@ -257,6 +263,7 @@ def scan(workdir: Path, outdir: Path, min_km2: float = MIN_KM2, workers: int = 4
 
 
 def _replace(path: Path, table: pa.Table) -> None:
+    """Write a table over ``path`` in one move, so that an interruption never leaves half a file."""
     pq.write_table(table, path.with_suffix(".part"), compression="zstd")
     os.replace(path.with_suffix(".part"), path)
 
@@ -271,7 +278,7 @@ def prune(workdir: Path, outdir: Path, skip=(), min_km2: float = MIN_KM2) -> gpd
     rdir = workdir / "refine"
     found = scan(workdir, outdir, min_km2)
     skip = set(skip)
-    found = found[[(a, b) not in skip for a, b in zip(found.layer, found.site_code)]]
+    found = found[np.array([(a, b) not in skip for a, b in zip(found.layer, found.site_code)], bool)]
     if found.empty:
         return found
     gone = {int(i): shapely.union_all(v.geometry.values) for i, v in found.groupby("site")}
@@ -307,20 +314,32 @@ def prune(workdir: Path, outdir: Path, skip=(), min_km2: float = MIN_KM2) -> gpd
 
 
 def main(argv=None) -> None:
+    """Command line: ``scan`` lists stranded blocks, ``prune`` removes them."""
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.stranded",
                                  description="Find or remove watershed blocks cut off from their site.")
-    ap.add_argument("command", choices=["scan", "prune"])
-    ap.add_argument("--workdir", type=Path, default=Path("work"))
+    ap.add_argument("command", choices=["scan", "prune"],
+                    help="scan: list the blocks cut off from their site; prune: remove them from the layers")
+    ap.add_argument("--workdir", type=Path, default=Path("work"), help="work directory of the run (default: work)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="the assembled layers")
-    ap.add_argument("--min-km2", type=float, default=MIN_KM2)
+    ap.add_argument("--min-km2", type=float, default=MIN_KM2,
+                    help=f"smallest block to report or remove (default: {MIN_KM2})")
     ap.add_argument("--skip", nargs="*", default=[], help="sites to leave alone, as layer:site_code")
+    ap.add_argument("--skip-floodplain", action="store_true",
+                    help="also leave alone the sites that the flood maps connect to a river (floodplain.py): "
+                         "their blocks may be part of its catchment, which is added next")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if a.command == "scan":
         t = scan(a.workdir, a.outdir, a.min_km2)
     else:
-        t = prune(a.workdir, a.outdir, [tuple(s.split(":", 1)) for s in a.skip], a.min_km2)
-    print(t.drop(columns=["geometry", "site"]).sort_values("block_km2", ascending=False).round(2).to_string(index=False))
+        skip = [tuple(s.split(":", 1)) for s in a.skip]
+        f = a.workdir / "refine" / "floodplain_rivers.parquet"
+        if a.skip_floodplain and f.exists():
+            sites = pd.read_parquet(f.with_name("sites.parquet"), columns=["layer", "site_code"])
+            skip += list(sites.loc[pd.read_parquet(f, columns=["site"]).site.unique()].itertuples(index=False, name=None))
+        t = prune(a.workdir, a.outdir, skip, a.min_km2)
+    if len(t):
+        print(t.drop(columns=["geometry", "site"]).sort_values("block_km2", ascending=False).round(2).to_string(index=False))
 
 
 if __name__ == "__main__":

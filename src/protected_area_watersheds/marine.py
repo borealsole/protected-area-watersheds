@@ -33,6 +33,8 @@ SEPA_COASTAL_URL = "https://map.sepa.org.uk/server/rest/services/Open/Hydrograph
 
 
 def download_marine(dest_dir: Path, region: str = "england") -> dict[str, Path]:
+    """The region's coastal water bodies that need their own download: SEPA's in Scotland, else NRW's (England's
+    come with the EA's estuaries)."""
     if region == "scotland":
         return {"sepa_coastal": download_arcgis(SEPA_COASTAL_URL, dest_dir / "sepa_wfd_coastal.geojson")}
     return {
@@ -69,6 +71,7 @@ def load_coastal_waters(ea_gpkg_zip: Path, ea_file: str, nrw_coastal: Path | Non
 
 
 def sources_text(files: dict[str, Path], retrieved) -> str:
+    """The coastal water bodies' entry in the output metadata; ``retrieved`` gives a file's date."""
     if "sepa_coastal" in files:
         return (f"Coastal water bodies (Scotland): {SEPA_COASTAL_TITLE}, Scottish Environment "
                 f"Protection Agency, {SEPA_COASTAL_URL} (retrieved {retrieved(files['sepa_coastal'])}), "

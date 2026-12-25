@@ -42,6 +42,7 @@ CLIP_MIN_ACC = 400  # cells (1 km2)
 
 
 def _init_worker(grids: dict, grid: Grid, simplify: float, reach_m: float = 0.0) -> None:
+    """Pool initialiser: map the grids into the worker and allocate its scratch arrays."""
     global _G, _DIRS, _ACC, _SEA, _ROUTE, _WATER, _WB, _WET, _NOBLOCK, _VISITED, _QUEUE, _DIST
     global _SIMPLIFY, _REACH
     _G = grid

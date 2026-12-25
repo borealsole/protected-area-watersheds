@@ -145,7 +145,7 @@ def floodplain_fields(workdir: Path, layer: str, g: gpd.GeoDataFrame) -> gpd.Geo
         area[n] = min(round(both.area / 1e6, 4), area[n])
     at = g.columns.get_loc("via_sea") + 1
     g.insert(at, "floodplain_river", g.site_code.isin(names).values)
-    g.insert(at + 1, "flood_rivers", g.site_code.map(names).fillna("").values)
+    g.insert(at + 1, "flood_rivers", g.site_code.map(names).fillna("").astype(str).values)
     g.insert(g.columns.get_loc("watershed_area_km2") + 1, "watershed_area_local_km2", area)
     return g
 
@@ -163,6 +163,8 @@ def add_floodplain_fields(workdir: Path, outdir: Path) -> None:
 
 def write_refined(workdir: Path, outdir: Path, simplify: float = SIMPLIFY_M,
                   workers: int = 4) -> dict[str, Path]:
+    """Assemble the 1 m layers: join each site's pieces to its 50 m base (:func:`.refine.assemble`), simplify, add
+    the fields and metadata and write one GeoParquet file per designation to ``outdir``."""
     from .regions import region_of
 
     workdir, outdir = Path(workdir), Path(outdir)
@@ -292,12 +294,15 @@ def write_geopackages(outdir: Path, dest: Path | None = None, zipped: bool = Fal
 
 
 def main(argv=None) -> None:
+    """Command line: ``python -m protected_area_watersheds.publish gpkg`` writes GeoPackage copies of the layers;
+    ``floodplain-fields`` updates their fields on flooding rivers."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m protected_area_watersheds.publish",
                                  description="Write GeoPackage copies of the GeoParquet outputs, or "
                                              "update their fields on rivers that flood a site.")
-    ap.add_argument("command", choices=["gpkg", "floodplain-fields"])
+    ap.add_argument("command", choices=["gpkg", "floodplain-fields"],
+                    help="gpkg: write GeoPackage copies; floodplain-fields: update the fields on flooding rivers")
     ap.add_argument("--workdir", type=Path, default=Path("work"),
                     help="where floodplain-fields finds the rivers (refine/floodplain_sites.parquet)")
     ap.add_argument("--outdir", type=Path, default=Path("outputs"), help="directory of GeoParquet layers")

@@ -91,6 +91,9 @@ def _tiles(ws_path: Path, site_path: Path, out: Path, name: str) -> int:
 
 
 def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = None) -> None:
+    """Build the data of the web map from the layers in ``outputs``: vector tiles of the watersheds and sites for
+    each country and layer (Tippecanoe) and the index that the page reads. ``downloads`` holds the files offered
+    for download."""
     downloads = downloads or outputs
     dest.mkdir(parents=True, exist_ok=True)
     index: dict = {"countries": [], "designations": [], "attribution": {}}
@@ -172,6 +175,7 @@ def build(outputs: Path, workdir: Path, dest: Path, downloads: Path | None = Non
 
 
 def main() -> None:
+    """Command line: ``python web/build_data.py``."""
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--outputs", type=Path, default=Path("outputs"))
     p.add_argument("--workdir", type=Path, default=Path("work"))

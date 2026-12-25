@@ -224,6 +224,7 @@ __marimo__/
 
 # Downloads and intermediate grids (never commit these)
 work/
+work_*/
 *.npy
 *.geojson
 *.gpkg

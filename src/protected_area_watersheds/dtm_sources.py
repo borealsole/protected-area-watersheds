@@ -23,6 +23,8 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from .sources import save_parquet
+
 log = logging.getLogger(__name__)
 
 TILE = 5000
@@ -39,6 +41,7 @@ _UA = {"User-Agent": "protected-area-watersheds (research; sequential downloads)
 
 
 def _get(url, pause=0.5, tries=6, **kw):
+    """GET ``url`` with a pause before each try, trying again when the server is busy or does not answer."""
     for a in range(tries):
         time.sleep(pause)
         try:
@@ -55,7 +58,10 @@ def _get(url, pause=0.5, tries=6, **kw):
 # --- grid references -------------------------------------------------------
 
 def _letters(a: str, b: str) -> tuple[int, int]:
+    """Easting and northing (m) of the south-west corner of a 100 km grid square, from its two letters."""
+
     def idx(ch):
+        """Position of a letter in the 5 x 5 lettering of the National Grid, which has no I."""
         i = ord(ch.upper()) - 65
         return i - 1 if i > 7 else i  # no I
 
@@ -85,6 +91,7 @@ def gridref_bounds(ref: str) -> tuple[int, int, int, int]:
 
 
 def _keys(b) -> list[tuple[int, int]]:
+    """The 5 km tiles that a bounding box overlaps, as ``(easting, northing)`` tile numbers."""
     x0, y0, x1, y1 = b
     return [(tx, ty) for tx in range(x0 // TILE, (x1 - 1) // TILE + 1)
             for ty in range(y0 // TILE, (y1 - 1) // TILE + 1)]
@@ -110,7 +117,7 @@ def wales_catalogue(cache_dir: Path) -> pd.DataFrame:
         if not js["features"] or start >= js.get("numberMatched", start):
             break
     df = pd.DataFrame(rows, columns=["ref", "year", "date", "url"])
-    df.to_parquet(path)
+    save_parquet(df, path)
     log.info("Wales: %d DTM tiles", len(df))
     return df
 
@@ -118,6 +125,7 @@ def wales_catalogue(cache_dir: Path) -> pd.DataFrame:
 # --- Scotland --------------------------------------------------------------
 
 def _s3_list(prefix: str):
+    """Yield the key and size of every object under ``prefix`` in the Scottish LiDAR bucket."""
     token = None
     ns = {"s3": "http://s3.amazonaws.com/doc/2006-03-01/"}
     while True:
@@ -147,7 +155,7 @@ def scotland_catalogue(cache_dir: Path, squares: list[str]) -> pd.DataFrame:
                     continue
                 rows.append((name.split("_")[0], src, rank, f"{SCOT_BUCKET}/{key}"))
     df = pd.DataFrame(rows, columns=["ref", "source", "rank", "url"])
-    df.to_parquet(path)
+    save_parquet(df, path)
     log.info("Scotland: %d DTM tiles in %s", len(df), squares)
     return df
 
