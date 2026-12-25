@@ -83,7 +83,7 @@ pixi run pipeline wales --share work
 pixi run pipeline scotland --share work
 ```
 
-`--share work` reuses what the first run downloaded. It is optional.
+`--share work` reuses what the first run downloaded, where it covers the area of the new run. It is optional.
 
 | | Work directory | Final layers | Rough time on 4 cores |
 |---|---|---|---|

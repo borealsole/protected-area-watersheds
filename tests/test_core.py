@@ -1264,3 +1264,40 @@ def test_check_finds_faults_and_compares_layers(tmp_path):
     r = t[t.layer == "ramsar"].status.value_counts().to_dict()
     assert r["differs"] == 1 and r["only in first"] == 1
     assert (t[t.layer == "sac"].status == "same").all()
+
+
+def test_share_links_only_files_that_cover_the_new_run(tmp_path):
+    """The culvert and road files of a run of a small area are cut to that area, so a larger run
+    must fetch its own; the national downloads are always shared."""
+    from protected_area_watersheds import workflow as wf
+    from protected_area_watersheds.regions import part_of, write_region
+
+    small, wide = (0, 20000, 165000, 45000), (0, 0, 250000, 100000)
+
+    def run(name, *region):
+        """A work directory holding the shareable files of a finished run."""
+        d = tmp_path / name
+        write_region(d, *region)
+        for f in ("raw/terr50_gagg_gb.zip", "refine/osm_canals_gb.parquet", "refine/osm_culverts_england.parquet",
+                  "refine/roads_england.parquet", "refine/roads_north.parquet"):
+            (d / f).parent.mkdir(parents=True, exist_ok=True)
+            (d / f).touch()
+        return d
+
+    def linked(src, name, *region):
+        """The files that a new run of ``region`` links from ``src``."""
+        d = tmp_path / name
+        wf.share(src, d, part_of(*region))
+        return {p.name for p in d.rglob("*") if p.is_symlink()}
+
+    national = {"terr50_gagg_gb.zip", "osm_canals_gb.parquet"}
+    south = {"osm_culverts_england.parquet", "roads_england.parquet"}
+    part, full = run("part", "england", small), run("full", "england")
+    assert linked(part, "a", "england", wide) == national
+    assert linked(part, "b", "england") == national
+    assert linked(part, "c", "england", small) == national | south
+    assert linked(full, "d", "england", wide) == national | south
+    assert linked(full, "e", "wales") == national | south
+    # Scotland cuts its southern files from England's, so it needs those of the whole of England
+    assert linked(full, "f", "scotland") == national | south | {"roads_north.parquet"}
+    assert linked(part, "g", "scotland") == national

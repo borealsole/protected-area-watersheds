@@ -41,12 +41,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__
-from .regions import REGIONS, part_of, region_of
+from .regions import ENGLAND_EXTRACTS, REGIONS, Region, part_of, region_of
 
 log = logging.getLogger(__name__)
 
 PACKAGE = __package__
 WORKDIRS = {"england": Path("work"), "wales": Path("work_wales"), "scotland": Path("work_scotland")}
+# the files of each extract in <workdir>/refine, before "_<name>.parquet" (see :mod:`.culverts`)
+EXTRACT_FILES = ("ro_culverts", "osm_culverts", "osm_bridge_waterways", "roads", "waterways", "crossing_culverts")
 RETRY_S = 60  # s: wait before a failed step is tried again (times the attempt)
 
 
@@ -238,15 +240,31 @@ def run(o: Options, until: str | None = None) -> None:
     log.info("%s: finished; layers in %s", o.region if until is None else f"up to {until}", o.outdir)
 
 
-def share(src: Path, workdir: Path) -> int:
+def _covers(outer, inner) -> bool:
+    """Whether box ``outer`` holds the whole of box ``inner``."""
+    return outer[0] <= inner[0] and outer[1] <= inner[1] and outer[2] >= inner[2] and outer[3] >= inner[3]
+
+
+def share(src: Path, workdir: Path, region: Region) -> int:
     """Link into a new ``workdir`` the downloads that every country uses and another run
-    (``src``) already has: OS Terrain 50 and Open Rivers, the EA's water bodies, the culvert,
-    bridge, road and canal extracts and the EA tile searches.  Returns the files linked."""
+    (``src``) already has: OS Terrain 50 and Open Rivers, the EA's water bodies, the canals and
+    the EA tile searches, and the culvert, bridge, road and waterway extracts.  The extracts are
+    cut to the area of the run that fetched them, so they are linked only where that covers what
+    ``region``, the new run, needs; the new run fetches the others.  Returns the files linked."""
     src, workdir = Path(src).resolve(), Path(workdir)
     names = [p for k in ("raw/*.zip", "raw/oprvrs_gb.gpkg", "raw/estuaries/WFD_*", "refine/tiles/search_*.json",
                          "refine/osm_canals_gb.parquet") for p in src.glob(k)]
-    for kind in ("ro_culverts", "osm_culverts", "osm_bridge_waterways", "roads", "waterways", "crossing_culverts"):
-        names += [src / "refine" / f"{kind}_{n}.parquet" for n in ("england", "north")]
+    have = {e.name: e.bbox for e in region_of(src).extracts}
+    for full in ENGLAND_EXTRACTS:
+        # Scotland's southern box runs west of the full extract it is cut from, over open sea
+        name = full.name
+        need = [(*map(max, e.bbox[:2], full.bbox[:2]), *map(min, e.bbox[2:], full.bbox[2:]))
+                for e in region.extracts if name in (e.name, e.parent)]
+        files = [src / "refine" / f"{kind}_{name}.parquet" for kind in EXTRACT_FILES]
+        if need and name in have and all(_covers(have[name], b) for b in need):
+            names += files
+        elif need and any(p.exists() for p in files):
+            log.info("the culvert and road files (%s) in %s do not cover this run: fetching them again", name, src)
     n = 0
     for p in names:
         q = workdir / p.relative_to(src)
@@ -273,7 +291,7 @@ def main(argv=None) -> None:
     ap.add_argument("--sites-in", nargs=4, type=int, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
                     help="run only the sites inside this box, in the same metres (default: every site inside --bounds)")
     ap.add_argument("--share", type=Path, metavar="WORKDIR",
-                    help="reuse the downloads of another country's run")
+                    help="reuse the downloads of another run, where they cover the area of this one")
     ap.add_argument("--workers", type=int, default=4, help="parallel processes (default: 4; about 4 GB of memory each)")
     ap.add_argument("--pause", type=float, default=2.0, help="seconds between tile downloads (default: 2)")
     ap.add_argument("--max-cached", type=int, default=40, help="1 m tiles kept on disk at once (default: 40)")
@@ -293,7 +311,7 @@ def main(argv=None) -> None:
             print(f"{'done' if (o.workdir / 'steps' / f'{s.name}.json').exists() else '-':5} {s.name:14} {s.about}")
         return
     if a.share:
-        share(a.share, workdir)
+        share(a.share, workdir, part_of(o.region, o.bounds, o.sites_in))
     try:
         run(o, a.until)
     except (RuntimeError, ValueError) as e:
