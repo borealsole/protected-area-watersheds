@@ -287,6 +287,7 @@ def run(cfg: Config) -> dict[str, Path]:
             geometry=geoms,
             crs=27700,
         ).sort_values("site_code").reset_index(drop=True)
+        gdf = _typed(gdf)
         meta = {
             "title": f"Watersheds of {ds.plural} in {region.name}",
             "description": (
@@ -326,6 +327,17 @@ def run(cfg: Config) -> dict[str, Path]:
                  path.stat().st_size / 1e6, gpkg.name, gpkg.stat().st_size / 1e6)
     log.info("Finished in %.0f s", time.perf_counter() - t0)
     return outputs
+
+
+def _typed(g: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """``g`` with the types that its fields have in every other layer, if it has no sites.  An
+    empty column has no type of its own; joined to the other layers, as the refinement does, it
+    would turn their whole numbers into decimals."""
+    if len(g):
+        return g
+    kinds = {"site_cells": np.int64, "clipped_cells": np.int64, "watershed_cells": np.int64, "via_sea": bool,
+             "site_area_ha": float, "watershed_area_km2": float}
+    return g.astype({c: kinds.get(c, str) for c in g.columns if c != g.geometry.name})
 
 
 def config_dict(cfg: Config) -> dict:

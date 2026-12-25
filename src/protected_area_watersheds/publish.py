@@ -145,7 +145,7 @@ def floodplain_fields(workdir: Path, layer: str, g: gpd.GeoDataFrame) -> gpd.Geo
         area[n] = min(round(both.area / 1e6, 4), area[n])
     at = g.columns.get_loc("via_sea") + 1
     g.insert(at, "floodplain_river", g.site_code.isin(names).values)
-    g.insert(at + 1, "flood_rivers", g.site_code.map(names).fillna("").values)
+    g.insert(at + 1, "flood_rivers", g.site_code.map(names).fillna("").astype(str).values)
     g.insert(g.columns.get_loc("watershed_area_km2") + 1, "watershed_area_local_km2", area)
     return g
 

@@ -1301,3 +1301,25 @@ def test_share_links_only_files_that_cover_the_new_run(tmp_path):
     # Scotland cuts its southern files from England's, so it needs those of the whole of England
     assert linked(full, "f", "scotland") == national | south | {"roads_north.parquet"}
     assert linked(part, "g", "scotland") == national
+
+
+def test_a_layer_without_sites_keeps_the_field_types():
+    """A small area may hold no Ramsar site: the empty layer must not turn the whole numbers of
+    the others into decimals when the four are joined."""
+    import geopandas as gpd
+    import pandas as pd
+
+    from protected_area_watersheds.pipeline import _typed
+
+    def layer(n):
+        """A 50 m layer of ``n`` sites, as the pipeline builds it."""
+        return _typed(gpd.GeoDataFrame({
+            "designation": "SSSI", "site_code": [str(i) for i in range(n)], "ne_url": ["u"] * n,
+            "site_area_ha": [1.5] * n, "site_cells": [6] * n, "clipped_cells": [0] * n, "estuaries": [""] * n,
+            "watershed_cells": [9] * n, "via_sea": [False] * n, "watershed_area_km2": [0.1] * n},
+            geometry=[box(0, 0, 1, 1)] * n, crs=27700))
+
+    some, none = layer(3), layer(0)
+    assert (some.drop(columns="geometry").dtypes == none.drop(columns="geometry").dtypes).all()
+    both = pd.concat([some, none], ignore_index=True)
+    assert (both.dtypes == some.dtypes).all()
