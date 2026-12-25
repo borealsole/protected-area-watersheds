@@ -75,6 +75,10 @@ Both boxes give the west, south, east and north edges in British National Grid m
   off their coast**. Land outside it is missing from the watersheds. The west edge must be 0 and the others multiples of 5,000.
   Leave it out to model the whole country, which is always right but takes longer and needs more memory.
 
+Allow one to three hours: about 15 minutes of computing, and the rest for 3 GB of LIDAR from a service that is often slow.
+The comparison should report 28 watersheds the same and 2 that differ, both of them Tregonning Hill (a SAC and an
+SSSI with one boundary), by 80 m². There is no Ramsar site in the area, so that layer is empty.
+
 ## 3. Run a country
 
 ```bash
@@ -160,6 +164,18 @@ for three reasons:
    boundaries will differ even from the same inputs, mostly on flat ground where tiles disagree. Wales and
    Scotland were run with this sequence of steps, apart from corrections made
    along the way. [History](history.md) has the details.
+
+**What was tested.** The [small area](#2-try-a-small-area-first) was run from the downloads to the checked layers on
+25 December 2026, about three weeks after the sites and rivers behind the published layers were downloaded:
+
+* **Against the published layers:** 19 of the 30 watersheds are identical, and 8 differ by less than 5 m². The other three
+  are Tregonning Hill (SAC and SSSI), by 80 m², and Porthleven Cliffs East, by 1,880 m² of 68.85 km², nearly all of it one
+  small enclosed block that the published layer leaves out.
+* **Run again** in a new folder from the same LIDAR tiles and map extracts, with a different number of workers:
+  all 30 watersheds are identical.
+* **Not covered:** no site in the area is flooded from beside it and no boundary moved into new tiles, so 14 of
+  the 30 steps had nothing to do. The commands behind those steps were run for the whole of Wales and Scotland
+  when their layers were made. No whole country has been run from nothing with this one command.
 
 ## If something goes wrong
 
